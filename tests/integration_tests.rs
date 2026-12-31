@@ -1849,3 +1849,341 @@ fn test_init_useconfigonly_check() {
         .failure()
         .stderr(predicate::str::contains("user.useConfigOnly"));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_hotfix_finish_version_filter_and_optional_release_hotfix_version() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    let hooks_tmp = tempdir().expect("Failed to create hooks temp dir");
+    let hooks_dir = hooks_tmp.path().join("gf-hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    StdCommand::new("git")
+        .args([
+            "config",
+            "--local",
+            "gitflow.path.hooks",
+            hooks_dir.to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    for hook_name in [
+        "filter-flow-hotfix-start-version",
+        "filter-flow-hotfix-finish-version",
+    ] {
+        let script = hooks_dir.join(hook_name);
+        fs::write(&script, "#!/bin/sh\necho \"v$1\"\n").unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+    }
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "start", "1.0.1"])
+        .assert()
+        .success();
+    assert_eq!(get_current_branch(dir.path()), "hotfix/v1.0.1");
+    commit_file(dir.path(), "hf_filter.txt", "fix", "filtered hotfix");
+
+    // Passing unfiltered `1.0.1` to `hotfix finish` transforms to `v1.0.1`
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "finish", "-m", "Hotfix v1.0.1", "1.0.1"])
+        .assert()
+        .success();
+    assert!(tag_exists(dir.path(), "v1.0.1"));
+    assert!(!branch_exists(dir.path(), "hotfix/v1.0.1"));
+
+    // Verify `.base` config entry was cleaned up after finish
+    let base_cfg = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.branch.hotfix/v1.0.1.base"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!base_cfg.status.success());
+
+    // `release finish` without explicit version auto-detects current release branch
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "2.1.0"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "rel_auto.txt", "2.1.0", "auto release");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "finish", "-m", "Release 2.1.0"])
+        .assert()
+        .success();
+    assert!(tag_exists(dir.path(), "2.1.0"));
+    assert!(!branch_exists(dir.path(), "release/2.1.0"));
+}
+
+#[test]
+fn test_rebase_squash_config_conflict_and_aborted_merge_base_recovery() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "cfg-conflict"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "c.txt", "feature\n", "feature change");
+
+    // rebase=true in git config + --squash on CLI must be rejected
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.feature.finish.rebase", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "--squash", "cfg-conflict"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Cannot use both rebase and squash",
+        ));
+    StdCommand::new("git")
+        .args([
+            "config",
+            "--local",
+            "--unset",
+            "gitflow.feature.finish.rebase",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    // Trigger conflict to create MERGE_BASE, then `git merge --abort` and switch back to feature
+    StdCommand::new("git")
+        .args(["checkout", "develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(dir.path(), "c.txt", "develop\n", "develop conflicting edit");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "cfg-conflict"])
+        .assert()
+        .failure();
+    assert!(dir.path().join(".git/.gitflow/MERGE_BASE").exists());
+
+    StdCommand::new("git")
+        .args(["merge", "--abort"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    StdCommand::new("git")
+        .args(["checkout", "feature/cfg-conflict"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    // Merge develop into feature branch so subsequent finish merges cleanly
+    let _ = StdCommand::new("git")
+        .args(["merge", "develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    fs::write(dir.path().join("c.txt"), "merged\n").unwrap();
+    StdCommand::new("git")
+        .args(["add", "c.txt"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    StdCommand::new("git")
+        .args(["commit", "-m", "sync develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    // Stale MERGE_BASE must not block finishing from the feature branch
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish"])
+        .assert()
+        .success();
+    assert!(!branch_exists(dir.path(), "feature/cfg-conflict"));
+}
+
+#[test]
+fn test_clean_list_stdout_nested_prefix_and_base_cleanup() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "feature/nested"])
+        .assert()
+        .success();
+
+    let output = Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    // stdout must contain only the branch line (no INFO/timestamp logs) and strip prefix once
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "  feature/nested\n"
+    );
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "delete", "-f", "feature/nested"])
+        .assert()
+        .success();
+
+    let base_cfg = StdCommand::new("git")
+        .args([
+            "config",
+            "--get",
+            "gitflow.branch.feature/feature/nested.base",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!base_cfg.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_hooks_cwd_from_subdirectory_and_dry_run_config_list() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    let hooks_tmp = tempdir().expect("Failed to create hooks temp dir");
+    let hooks_dir = hooks_tmp.path().join("hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    StdCommand::new("git")
+        .args([
+            "config",
+            "--local",
+            "gitflow.path.hooks",
+            hooks_dir.to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    // Hook writes to relative `./hook_ran_at_root.txt` (expects CWD == repo root)
+    let post_hook = hooks_dir.join("post-flow-feature-start");
+    fs::write(
+        &post_hook,
+        "#!/bin/sh\necho \"ok\" > hook_ran_at_root.txt\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&post_hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&post_hook, perms).unwrap();
+
+    let subdir = dir.path().join("nested").join("subdir");
+    fs::create_dir_all(&subdir).unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(&subdir)
+        .args(["feature", "start", "sub-feat"])
+        .assert()
+        .success();
+    assert!(dir.path().join("hook_ran_at_root.txt").exists());
+    assert!(!subdir.join("hook_ran_at_root.txt").exists());
+
+    // `--dry-run config list` still reads configuration properly
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(&subdir)
+        .args(["--dry-run", "config", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("gitflow.branch.main"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_install_dry_run_and_self_copy_safety() {
+    let fake_home = tempdir().expect("Failed to create fake home");
+    let bashrc = fake_home.path().join(".bashrc");
+    fs::write(&bashrc, "# existing bashrc\n").unwrap();
+
+    // Dry-run install must not create binary
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .env("HOME", fake_home.path())
+        .env("SHELL", "/bin/bash")
+        .args(["--dry-run", "install"])
+        .assert()
+        .success();
+    let installed_bin = fake_home.path().join(".local/bin/gitflow");
+    assert!(!installed_bin.exists());
+
+    // Real install copies binary and quotes completion path
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .env("HOME", fake_home.path())
+        .env("SHELL", "/bin/bash")
+        .args(["install"])
+        .assert()
+        .success();
+    assert!(installed_bin.exists());
+    let bashrc_content = fs::read_to_string(&bashrc).unwrap();
+    assert!(bashrc_content.contains("source \""));
+
+    // Running `install` from the installed binary itself must succeed without ETXTBSY
+    StdCommand::new(&installed_bin)
+        .env("HOME", fake_home.path())
+        .env("SHELL", "/bin/bash")
+        .arg("install")
+        .status()
+        .map(|s| assert!(s.success()))
+        .unwrap();
+}

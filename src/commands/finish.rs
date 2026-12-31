@@ -273,7 +273,7 @@ impl Execute for FinishArgs {
             BranchKind::Release(version) => {
                 info!("Auto-detected release branch: {}", version);
                 ReleaseAction::Finish {
-                    version,
+                    version: None,
                     common: self.common,
                     tagging: self.tagging,
                     push: self.push,
@@ -310,7 +310,7 @@ impl Execute for FinishArgs {
             BranchKind::Hotfix(version) => {
                 info!("Auto-detected hotfix branch: {}", version);
                 HotfixAction::Finish {
-                    version,
+                    version: None,
                     common: self.common,
                     tagging: self.tagging,
                     push: self.push,

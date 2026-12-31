@@ -17,7 +17,7 @@ use crate::cli::Execute;
 use crate::commands::common::{
     CommonFinishFlags, TaggingFlags, check_clean_working_tree_for_rebase,
     check_clean_working_tree_for_start, checkout_before_delete, create_squash_message,
-    resolve_bool_pair,
+    rename_branch_flow, resolve_bool_pair, resolve_branch_name, unset_branch_base,
 };
 use crate::config::GitFlowConfig;
 use crate::error::AppError;
@@ -159,7 +159,7 @@ pub enum ReleaseAction {
         #[arg(short = 'f', long)]
         messagefile: Option<PathBuf>,
 
-        version: String,
+        version: Option<String>,
     },
     /// Release an arbitrary branch directly into main with a tag
     Branch {
@@ -222,10 +222,19 @@ pub enum ReleaseAction {
         version: String,
     },
     /// Checkout a release branch
+    #[command(visible_alias = "co")]
     Checkout {
         version: String,
     },
+    /// Rename a release branch
+    Rename {
+        new_name: String,
+        old_name: Option<String>,
+    },
     List {
+        /// List remote branches as well
+        #[arg(short = 'r', long)]
+        remote: bool,
         #[arg(short = 'v', long)]
         verbose: bool,
     },
@@ -360,12 +369,22 @@ impl Execute for ReleaseAction {
                 tagname,
                 messagefile,
             } => {
-                let version = git::run_filter_hook(
-                    &ctx,
-                    &config,
-                    "filter-flow-release-finish-version",
-                    &[&version],
-                )?;
+                let version = match version {
+                    Some(v) => {
+                        let filtered = git::run_filter_hook(
+                            &ctx,
+                            &config,
+                            "filter-flow-release-finish-version",
+                            &[&v],
+                        )?;
+                        resolve_branch_name(&ctx, &config.release_prefix, &filtered, "release")?
+                    }
+                    None => {
+                        let current = ctx.current_branch()?;
+                        git::strip_branch_prefix(&current, &config.release_prefix, "release")?
+                            .to_string()
+                    }
+                };
                 let branch_name = format!("{}{}", config.release_prefix, version);
                 let tag_name =
                     tagname.unwrap_or_else(|| format!("{}{}", config.version_tag_prefix, version));
@@ -631,6 +650,7 @@ impl Execute for ReleaseAction {
                         "-d"
                     };
                     git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                    unset_branch_base(&ctx, &branch_name);
                 }
 
                 if do_push_prod {
@@ -847,7 +867,7 @@ impl Execute for ReleaseAction {
             }
             Self::Publish { version } => {
                 let version = match version {
-                    Some(v) => v,
+                    Some(v) => resolve_branch_name(&ctx, &config.release_prefix, &v, "release")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.release_prefix, "release")?
@@ -875,7 +895,7 @@ impl Execute for ReleaseAction {
             }
             Self::Diff { version } => {
                 let release_name = match version {
-                    Some(v) => v,
+                    Some(v) => resolve_branch_name(&ctx, &config.release_prefix, &v, "release")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.release_prefix, "release")?
@@ -890,8 +910,25 @@ impl Execute for ReleaseAction {
                 git::run_git_interactive(&["diff", &format!("{}...{}", base, branch_name)], false)?;
             }
             Self::Pull { rebase, version } => {
+                let version =
+                    resolve_branch_name(&ctx, &config.release_prefix, &version, "release")?;
                 let branch_name = format!("{}{}", config.release_prefix, version);
+                if let Ok(current) = ctx.current_branch()
+                    && current.starts_with(&config.release_prefix)
+                    && current != branch_name
+                {
+                    return Err(AppError::Config(format!(
+                        "Cannot pull release '{}' while on release branch '{}'.",
+                        version, current
+                    )));
+                }
                 let remote = ctx.remote_name();
+                git::run_pre_hook(
+                    &ctx,
+                    &config,
+                    "pre-flow-release-pull",
+                    &[&version, &remote, &branch_name],
+                )?;
                 git::run_git_silent(&["checkout", &branch_name], false)?;
                 let mut args = vec!["pull"];
                 if rebase {
@@ -901,10 +938,28 @@ impl Execute for ReleaseAction {
                 args.push(&branch_name);
                 git::run_git_interactive(&args, false)?;
                 info!("Release '{}' updated from {}", version, remote);
+                git::run_post_hook(
+                    &ctx,
+                    &config,
+                    "post-flow-release-pull",
+                    &[&version, &remote, &branch_name],
+                );
             }
             Self::Checkout { version } => {
+                let version =
+                    resolve_branch_name(&ctx, &config.release_prefix, &version, "release")?;
                 let branch_name = format!("{}{}", config.release_prefix, version);
                 git::run_git_silent(&["checkout", &branch_name], false)?;
+            }
+            Self::Rename { new_name, old_name } => {
+                rename_branch_flow(
+                    &ctx,
+                    &config,
+                    "release",
+                    &config.release_prefix,
+                    &new_name,
+                    old_name,
+                )?;
             }
             Self::Delete {
                 version,
@@ -913,6 +968,8 @@ impl Execute for ReleaseAction {
                 remote,
                 no_remote,
             } => {
+                let version =
+                    resolve_branch_name(&ctx, &config.release_prefix, &version, "release")?;
                 let branch_name = format!("{}{}", config.release_prefix, version);
                 let do_force = resolve_bool_pair(
                     force,
@@ -956,6 +1013,7 @@ impl Execute for ReleaseAction {
 
                 let delete_flag = if do_force { "-D" } else { "-d" };
                 git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                unset_branch_base(&ctx, &branch_name);
                 info!("Release branch '{}' deleted", branch_name);
                 git::run_post_hook(
                     &ctx,
@@ -990,16 +1048,27 @@ impl Execute for ReleaseAction {
                     &[&name, &remote, &branch_name],
                 );
             }
-            Self::List { verbose } => {
-                let prefix = config.release_prefix.clone();
-                let branches = ctx.list_local_branches(&prefix)?;
+            Self::List { remote, verbose } => {
+                let remote_name = ctx.remote_name();
+                let (prefix, branches) = if remote {
+                    let p = format!("{}/{}", remote_name, config.release_prefix);
+                    let list = ctx.list_remote_branches(&p)?;
+                    (p, list)
+                } else {
+                    let p = config.release_prefix.clone();
+                    let list = ctx.list_local_branches(&p)?;
+                    (p, list)
+                };
                 if branches.is_empty() {
                     info!("No release branches found.");
                 } else {
                     info!("Release branches:");
                     for b in branches {
-                        let short = b.trim_start_matches(&prefix);
-                        if verbose && let Some(summary) = ctx.branch_summary(&b) {
+                        let short = b.strip_prefix(&prefix).unwrap_or(&b);
+                        if verbose
+                            && !remote
+                            && let Some(summary) = ctx.branch_summary(&b)
+                        {
                             println!("  {} ({})", short, summary);
                         } else {
                             println!("  {}", short);
@@ -1015,7 +1084,7 @@ impl Execute for ReleaseAction {
                 name,
             } => {
                 let release_name = match name {
-                    Some(n) => n,
+                    Some(n) => resolve_branch_name(&ctx, &config.release_prefix, &n, "release")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.release_prefix, "release")?

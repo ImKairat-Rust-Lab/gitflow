@@ -87,15 +87,12 @@ pub fn create_squash_message(
         return Ok(None);
     }
 
-    let log_output = git::run_git(
-        &[
-            "log",
-            "--no-merges",
-            "--format=%h %s",
-            &format!("{}..{}", base, branch),
-        ],
-        false,
-    )?;
+    let log_output = git::run_git_readonly(&[
+        "log",
+        "--no-merges",
+        "--format=%h %s",
+        &format!("{}..{}", base, branch),
+    ])?;
 
     if log_output.is_empty() {
         return Ok(None);
@@ -120,7 +117,7 @@ pub fn rename_branch_flow(
     old_name: Option<String>,
 ) -> Result<(), AppError> {
     let old_short = match old_name {
-        Some(n) => n,
+        Some(n) => resolve_branch_name(ctx, prefix, &n, kind)?,
         None => {
             let current = ctx.current_branch()?;
             git::strip_branch_prefix(&current, prefix, kind)?.to_string()
@@ -283,6 +280,14 @@ pub fn clear_merge_base(ctx: &RepoContext) {
         return;
     }
     let _ = std::fs::remove_file(merge_base_marker_path(ctx));
+}
+
+/// Remove `gitflow.branch.<branch_name>.base` from local git config when a branch is deleted.
+pub fn unset_branch_base(ctx: &RepoContext, branch_name: &str) {
+    let key = format!("gitflow.branch.{}.base", branch_name);
+    if ctx.config_get(&key).is_some() {
+        let _ = git::run_git_silent(&["config", "--local", "--unset", &key], false);
+    }
 }
 
 #[cfg(test)]

@@ -34,6 +34,50 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+#[cfg(not(windows))]
+fn build_hook_command(hook_path: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(hook_path);
+    cmd.args(args);
+    cmd
+}
+
+#[cfg(windows)]
+fn build_hook_command(hook_path: &Path, args: &[&str]) -> Command {
+    let ext = hook_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("exe" | "com") => {
+            let mut cmd = Command::new(hook_path);
+            cmd.args(args);
+            cmd
+        }
+        Some("bat" | "cmd") => {
+            let mut cmd = Command::new("cmd");
+            cmd.arg("/C").arg(hook_path).args(args);
+            cmd
+        }
+        Some("ps1") => {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(hook_path)
+                .args(args);
+            cmd
+        }
+        _ => {
+            let mut cmd = Command::new("sh");
+            cmd.arg(hook_path).args(args);
+            cmd
+        }
+    }
+}
+
+fn hook_working_dir(ctx: &RepoContext) -> &Path {
+    ctx.workdir().unwrap_or_else(|| ctx.git_dir())
+}
+
 /// Resolve the hooks directory with precedence:
 /// `gitflow.path.hooks` -> `core.hooksPath` -> `<git_dir>/hooks`.
 pub fn resolve_hooks_dir(ctx: &RepoContext) -> PathBuf {
@@ -90,7 +134,7 @@ pub fn run_pre_hook(
     args: &[&str],
 ) -> Result<(), AppError> {
     if is_dry_run() {
-        tracing::info!("[dry-run] hook {} {}", name, args.join(" "));
+        eprintln!("[dry-run] hook {} {}", name, args.join(" "));
         return Ok(());
     }
 
@@ -103,8 +147,8 @@ pub fn run_pre_hook(
 
     tracing::info!("Running hook: {}", name);
     let envs = build_hook_env(ctx, config, &hooks_dir);
-    let status = Command::new(&hook_path)
-        .args(args)
+    let status = build_hook_command(&hook_path, args)
+        .current_dir(hook_working_dir(ctx))
         .envs(envs)
         .status()
         .map_err(AppError::IoError)?;
@@ -122,7 +166,7 @@ pub fn run_pre_hook(
 /// Execute a `post-flow-*` hook; exit status is logged but ignored (matches `gitflow-avh`).
 pub fn run_post_hook(ctx: &RepoContext, config: &GitFlowConfig, name: &str, args: &[&str]) {
     if is_dry_run() {
-        tracing::info!("[dry-run] hook {} {}", name, args.join(" "));
+        eprintln!("[dry-run] hook {} {}", name, args.join(" "));
         return;
     }
 
@@ -135,7 +179,11 @@ pub fn run_post_hook(ctx: &RepoContext, config: &GitFlowConfig, name: &str, args
 
     tracing::info!("Running hook: {}", name);
     let envs = build_hook_env(ctx, config, &hooks_dir);
-    match Command::new(&hook_path).args(args).envs(envs).status() {
+    match build_hook_command(&hook_path, args)
+        .current_dir(hook_working_dir(ctx))
+        .envs(envs)
+        .status()
+    {
         Ok(status) if !status.success() => {
             tracing::warn!(
                 "Post-hook '{}' exited with code {} (ignored)",
@@ -162,7 +210,7 @@ pub fn run_filter_hook(
     let default_val = args.first().copied().unwrap_or_default().to_string();
 
     if is_dry_run() {
-        tracing::info!("[dry-run] filter {} {}", name, args.join(" "));
+        eprintln!("[dry-run] filter {} {}", name, args.join(" "));
         return Ok(default_val);
     }
 
@@ -175,8 +223,8 @@ pub fn run_filter_hook(
 
     tracing::info!("Running filter: {}", name);
     let envs = build_hook_env(ctx, config, &hooks_dir);
-    let output = Command::new(&hook_path)
-        .args(args)
+    let output = build_hook_command(&hook_path, args)
+        .current_dir(hook_working_dir(ctx))
         .envs(envs)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

@@ -224,13 +224,21 @@ impl Execute for InitArgs {
                     tag_validator,
                 )?,
             };
-            let default_hooks = git::git_config_get("gitflow.path.hooks")
-                .filter(|s| !s.is_empty())
+            let existing_gf_hooks =
+                git::git_config_get("gitflow.path.hooks").filter(|s| !s.is_empty());
+            let default_hooks = existing_gf_hooks
+                .clone()
                 .or_else(|| git::git_config_get("core.hooksPath").filter(|s| !s.is_empty()))
                 .or_else(|| {
-                    git::get_repo_root()
-                        .ok()
-                        .map(|r| r.join(".git").join("hooks").to_string_lossy().to_string())
+                    git::RepoContext::discover().ok().map(|ctx| {
+                        let hooks_dir = ctx.git_dir().join("hooks");
+                        if let Some(workdir) = ctx.workdir()
+                            && let Ok(rel) = hooks_dir.strip_prefix(workdir)
+                        {
+                            return rel.to_string_lossy().to_string();
+                        }
+                        hooks_dir.to_string_lossy().to_string()
+                    })
                 })
                 .unwrap_or_else(|| ".git/hooks".to_string());
             let hooks = prompt(
@@ -238,6 +246,13 @@ impl Execute for InitArgs {
                 &default_hooks,
                 tag_validator,
             )?;
+            let custom_hooks = if hooks != ".git/hooks"
+                && (existing_gf_hooks.is_some() || hooks != default_hooks)
+            {
+                Some(hooks)
+            } else {
+                None
+            };
             (
                 main,
                 develop,
@@ -247,7 +262,7 @@ impl Execute for InitArgs {
                 hotfix,
                 support,
                 vtag,
-                Some(hooks),
+                custom_hooks,
             )
         };
 
@@ -278,7 +293,7 @@ impl Execute for InitArgs {
         }
 
         // If the repository is empty (no commits), create an initial commit
-        if git::run_git(&["rev-parse", "HEAD"], false).is_err() {
+        if git::run_git_readonly(&["rev-parse", "HEAD"]).is_err() {
             tracing::info!("Creating initial commit...");
             // Ensure we are on the chosen main branch before committing
             git::run_git_silent(

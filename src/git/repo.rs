@@ -323,7 +323,7 @@ pub fn git_config_get(key: &str) -> Option<String> {
         ctx.config_get(key)
     } else {
         // Fallback to global config if not in a repo
-        crate::git::run_git(&["config", "--get", key], false)
+        crate::git::run_git_readonly(&["config", "--get", key])
             .ok()
             .filter(|s| !s.is_empty())
     }

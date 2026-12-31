@@ -15,22 +15,32 @@
 
 use crate::cli::Cli;
 use crate::error::AppError;
+use crate::git;
 use clap::CommandFactory;
 use clap_complete::{Shell, generate};
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::warn;
+
+fn resolve_home_dir() -> Result<PathBuf, AppError> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| AppError::Config("Neither HOME nor USERPROFILE env var is set".into()))
+}
 
 pub fn run_install() -> Result<(), AppError> {
     println!("📦 Starting gitflow installation...");
 
+    let home = resolve_home_dir()?;
+
     // 1. Install binary
-    install_binary()?;
+    install_binary(&home)?;
 
     // 2. Setup completions
-    let source_cmd = setup_completions()?;
+    let source_cmd = setup_completions(&home)?;
 
     println!("\n🚀 Installation complete! Please restart your terminal or run:");
     if let Some(cmd) = source_cmd {
@@ -41,31 +51,64 @@ pub fn run_install() -> Result<(), AppError> {
     Ok(())
 }
 
-fn install_binary() -> Result<(), AppError> {
-    let home = env::var("HOME").map_err(|_| AppError::Config("HOME env var not set".into()))?;
-    let target_dir = PathBuf::from(&home).join(".local").join("bin");
+fn same_canonical_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn install_binary(home: &Path) -> Result<(), AppError> {
+    let target_dir = home.join(".local").join("bin");
+    let bin_filename = if cfg!(windows) {
+        "gitflow.exe"
+    } else {
+        "gitflow"
+    };
+    let current_exe = env::current_exe().map_err(AppError::IoError)?;
+    let target_path = target_dir.join(bin_filename);
+
+    if git::is_dry_run() {
+        eprintln!(
+            "[dry-run] install {} -> {}",
+            current_exe.display(),
+            target_path.display()
+        );
+        return Ok(());
+    }
 
     if !target_dir.exists() {
         println!("📁 Creating directory: {}", target_dir.display());
         fs::create_dir_all(&target_dir).map_err(AppError::IoError)?;
     }
 
-    let current_exe = env::current_exe().map_err(AppError::IoError)?;
-    let target_path = target_dir.join("gitflow");
+    if same_canonical_file(&current_exe, &target_path) {
+        println!(
+            "ℹ️  Binary is already running from target location: {}",
+            target_path.display()
+        );
+        return Ok(());
+    }
 
     println!("📄 Copying binary to: {}", target_path.display());
-    fs::copy(&current_exe, &target_path).map_err(AppError::IoError)?;
 
-    // Ensure it's executable (on Linux)
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&target_path)
+        let staging_path = target_dir.join(".gitflow.install.tmp");
+        fs::copy(&current_exe, &staging_path).map_err(AppError::IoError)?;
+        let mut perms = fs::metadata(&staging_path)
             .map_err(AppError::IoError)?
             .permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&target_path, perms).map_err(AppError::IoError)?;
+        fs::set_permissions(&staging_path, perms).map_err(AppError::IoError)?;
+        fs::rename(&staging_path, &target_path).map_err(AppError::IoError)?;
         println!("🔧 Set executable permissions on binary");
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::copy(&current_exe, &target_path).map_err(AppError::IoError)?;
     }
 
     println!("✅ Binary installed successfully");
@@ -74,15 +117,27 @@ fn install_binary() -> Result<(), AppError> {
     Ok(())
 }
 
-fn setup_completions() -> Result<Option<String>, AppError> {
-    let shell_path = env::var("SHELL").unwrap_or_default();
-    let shell = if shell_path.contains("zsh") {
-        Shell::Zsh
+fn detect_shell() -> Option<Shell> {
+    let shell_path = env::var("SHELL").unwrap_or_default().to_ascii_lowercase();
+    if shell_path.contains("zsh") {
+        Some(Shell::Zsh)
     } else if shell_path.contains("fish") {
-        Shell::Fish
+        Some(Shell::Fish)
     } else if shell_path.contains("bash") {
-        Shell::Bash
+        Some(Shell::Bash)
+    } else if shell_path.contains("pwsh")
+        || shell_path.contains("powershell")
+        || (cfg!(windows) && env::var_os("PSModulePath").is_some())
+    {
+        Some(Shell::PowerShell)
     } else {
+        None
+    }
+}
+
+fn setup_completions(home: &Path) -> Result<Option<String>, AppError> {
+    let Some(shell) = detect_shell() else {
+        let shell_path = env::var("SHELL").unwrap_or_default();
         warn!(
             "Unsupported shell for automatic completion setup: {}",
             shell_path
@@ -90,17 +145,23 @@ fn setup_completions() -> Result<Option<String>, AppError> {
         return Ok(None);
     };
 
-    let home = env::var("HOME").unwrap_or_default();
     let mut cmd = Cli::command();
     let bin_name = "gitflow";
 
     match shell {
         Shell::Bash => {
-            let bash_config = PathBuf::from(&home).join(".bashrc");
-            let completion_dir = PathBuf::from(&home)
-                .join(".local")
-                .join("share")
-                .join("gitflow");
+            let bash_config = home.join(".bashrc");
+            let completion_dir = home.join(".local").join("share").join("gitflow");
+            let completion_file = completion_dir.join("completion.bash");
+
+            if git::is_dry_run() {
+                eprintln!(
+                    "[dry-run] generate Bash completions -> {}",
+                    completion_file.display()
+                );
+                return Ok(Some(format!("source \"{}\"", bash_config.display())));
+            }
+
             if !completion_dir.exists() {
                 println!(
                     "📁 Creating completions directory: {}",
@@ -108,7 +169,6 @@ fn setup_completions() -> Result<Option<String>, AppError> {
                 );
                 fs::create_dir_all(&completion_dir).map_err(AppError::IoError)?;
             }
-            let completion_file = completion_dir.join("completion.bash");
 
             println!(
                 "📄 Generating Bash completions to: {}",
@@ -117,22 +177,26 @@ fn setup_completions() -> Result<Option<String>, AppError> {
             let mut file = fs::File::create(&completion_file).map_err(AppError::IoError)?;
             generate(Shell::Bash, &mut cmd, bin_name, &mut file);
 
-            append_to_config(
-                &bash_config,
-                &format!("source {}", completion_file.display()),
-            )?;
+            append_to_config(&bash_config, &completion_file)?;
             println!(
                 "✅ Bash completions installed and added to {}",
                 bash_config.display()
             );
-            Ok(Some(format!("source {}", bash_config.display())))
+            Ok(Some(format!("source \"{}\"", bash_config.display())))
         }
         Shell::Zsh => {
-            let zsh_config = PathBuf::from(&home).join(".zshrc");
-            let completion_dir = PathBuf::from(&home)
-                .join(".local")
-                .join("share")
-                .join("gitflow");
+            let zsh_config = home.join(".zshrc");
+            let completion_dir = home.join(".local").join("share").join("gitflow");
+            let completion_file = completion_dir.join("completion.zsh");
+
+            if git::is_dry_run() {
+                eprintln!(
+                    "[dry-run] generate Zsh completions -> {}",
+                    completion_file.display()
+                );
+                return Ok(Some(format!("source \"{}\"", zsh_config.display())));
+            }
+
             if !completion_dir.exists() {
                 println!(
                     "📁 Creating completions directory: {}",
@@ -140,7 +204,6 @@ fn setup_completions() -> Result<Option<String>, AppError> {
                 );
                 fs::create_dir_all(&completion_dir).map_err(AppError::IoError)?;
             }
-            let completion_file = completion_dir.join("completion.zsh");
 
             println!(
                 "📄 Generating Zsh completions to: {}",
@@ -149,21 +212,25 @@ fn setup_completions() -> Result<Option<String>, AppError> {
             let mut file = fs::File::create(&completion_file).map_err(AppError::IoError)?;
             generate(Shell::Zsh, &mut cmd, bin_name, &mut file);
 
-            append_to_config(
-                &zsh_config,
-                &format!("source {}", completion_file.display()),
-            )?;
+            append_to_config(&zsh_config, &completion_file)?;
             println!(
                 "✅ Zsh completions installed and added to {}",
                 zsh_config.display()
             );
-            Ok(Some(format!("source {}", zsh_config.display())))
+            Ok(Some(format!("source \"{}\"", zsh_config.display())))
         }
         Shell::Fish => {
-            let fish_config_dir = PathBuf::from(&home)
-                .join(".config")
-                .join("fish")
-                .join("completions");
+            let fish_config_dir = home.join(".config").join("fish").join("completions");
+            let completion_file = fish_config_dir.join("gitflow.fish");
+
+            if git::is_dry_run() {
+                eprintln!(
+                    "[dry-run] generate Fish completions -> {}",
+                    completion_file.display()
+                );
+                return Ok(None);
+            }
+
             if !fish_config_dir.exists() {
                 println!(
                     "📁 Creating Fish completions directory: {}",
@@ -171,7 +238,6 @@ fn setup_completions() -> Result<Option<String>, AppError> {
                 );
                 fs::create_dir_all(&fish_config_dir).map_err(AppError::IoError)?;
             }
-            let completion_file = fish_config_dir.join("gitflow.fish");
 
             println!(
                 "📄 Generating Fish completions to: {}",
@@ -182,11 +248,43 @@ fn setup_completions() -> Result<Option<String>, AppError> {
             println!("✅ Fish completions installed");
             Ok(None)
         }
+        Shell::PowerShell => {
+            let completion_dir = home.join(".local").join("share").join("gitflow");
+            let completion_file = completion_dir.join("completion.ps1");
+
+            if git::is_dry_run() {
+                eprintln!(
+                    "[dry-run] generate PowerShell completions -> {}",
+                    completion_file.display()
+                );
+                return Ok(Some(format!(". \"{}\"", completion_file.display())));
+            }
+
+            if !completion_dir.exists() {
+                println!(
+                    "📁 Creating completions directory: {}",
+                    completion_dir.display()
+                );
+                fs::create_dir_all(&completion_dir).map_err(AppError::IoError)?;
+            }
+
+            println!(
+                "📄 Generating PowerShell completions to: {}",
+                completion_file.display()
+            );
+            let mut file = fs::File::create(&completion_file).map_err(AppError::IoError)?;
+            generate(Shell::PowerShell, &mut cmd, bin_name, &mut file);
+            println!(
+                "✅ PowerShell completions generated (add `. \"{}\"` to your $PROFILE)",
+                completion_file.display()
+            );
+            Ok(Some(format!(". \"{}\"", completion_file.display())))
+        }
         _ => Ok(None),
     }
 }
 
-fn append_to_config(config_path: &PathBuf, line: &str) -> Result<(), AppError> {
+fn append_to_config(config_path: &Path, completion_file: &Path) -> Result<(), AppError> {
     if !config_path.exists() {
         println!(
             "⚠️  Config file {} not found, skipping.",
@@ -195,8 +293,10 @@ fn append_to_config(config_path: &PathBuf, line: &str) -> Result<(), AppError> {
         return Ok(());
     }
 
+    let quoted_line = format!("source \"{}\"", completion_file.display());
+    let unquoted_line = format!("source {}", completion_file.display());
     let content = fs::read_to_string(config_path).map_err(AppError::IoError)?;
-    if content.contains(line) {
+    if content.contains(&quoted_line) || content.contains(&unquoted_line) {
         println!(
             "ℹ️  Completions already configured in {}",
             config_path.display()
@@ -213,6 +313,11 @@ fn append_to_config(config_path: &PathBuf, line: &str) -> Result<(), AppError> {
         .open(config_path)
         .map_err(AppError::IoError)?;
 
-    writeln!(file, "\n# gitflow auto-generated completion\n{}", line).map_err(AppError::IoError)?;
+    writeln!(
+        file,
+        "\n# gitflow auto-generated completion\n{}",
+        quoted_line
+    )
+    .map_err(AppError::IoError)?;
     Ok(())
 }

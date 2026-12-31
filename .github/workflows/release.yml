@@ -28,6 +28,9 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
 
     steps:
       - uses: actions/checkout@v4
@@ -49,10 +52,15 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           NAME="gitflow-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/${NAME}"
-          cp "target/${{ matrix.target }}/release/gitflow" "dist/${NAME}/"
           cp LICENSE README.md "dist/${NAME}/"
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
-          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp "target/${{ matrix.target }}/release/gitflow.exe" "dist/${NAME}/"
+            (cd dist && 7z a -tzip "${NAME}.zip" "${NAME}" && sha256sum "${NAME}.zip" > "${NAME}.zip.sha256")
+          else
+            cp "target/${{ matrix.target }}/release/gitflow" "dist/${NAME}/"
+            tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+            (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -60,6 +68,7 @@ jobs:
           name: release-${{ matrix.target }}
           path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/*.sha256
 
   publish:

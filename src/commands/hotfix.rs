@@ -17,7 +17,7 @@ use crate::cli::Execute;
 use crate::commands::common::{
     CommonFinishFlags, TaggingFlags, check_clean_working_tree_for_rebase,
     check_clean_working_tree_for_start, checkout_before_delete, create_squash_message,
-    rename_branch_flow, resolve_bool_pair,
+    rename_branch_flow, resolve_bool_pair, resolve_branch_name, unset_branch_base,
 };
 use crate::config::GitFlowConfig;
 use crate::error::AppError;
@@ -111,7 +111,7 @@ pub enum HotfixAction {
         #[arg(short = 'f', long)]
         messagefile: Option<PathBuf>,
 
-        version: String,
+        version: Option<String>,
     },
     Publish {
         version: Option<String>,
@@ -130,6 +130,7 @@ pub enum HotfixAction {
         version: String,
     },
     /// Checkout a hotfix branch
+    #[command(visible_alias = "co")]
     Checkout {
         version: String,
     },
@@ -150,6 +151,9 @@ pub enum HotfixAction {
         version: String,
     },
     List {
+        /// List remote branches as well
+        #[arg(short = 'r', long)]
+        remote: bool,
         #[arg(short = 'v', long)]
         verbose: bool,
     },
@@ -263,6 +267,22 @@ impl Execute for HotfixAction {
                 tagname,
                 messagefile,
             } => {
+                let version = match version {
+                    Some(v) => {
+                        let filtered = git::run_filter_hook(
+                            &ctx,
+                            &config,
+                            "filter-flow-hotfix-finish-version",
+                            &[&v],
+                        )?;
+                        resolve_branch_name(&ctx, &config.hotfix_prefix, &filtered, "hotfix")?
+                    }
+                    None => {
+                        let current = ctx.current_branch()?;
+                        git::strip_branch_prefix(&current, &config.hotfix_prefix, "hotfix")?
+                            .to_string()
+                    }
+                };
                 let branch_name = format!("{}{}", config.hotfix_prefix, version);
                 let tag_name =
                     tagname.unwrap_or_else(|| format!("{}{}", config.version_tag_prefix, version));
@@ -471,6 +491,7 @@ impl Execute for HotfixAction {
                         "-d"
                     };
                     git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                    unset_branch_base(&ctx, &branch_name);
                 }
 
                 if do_push {
@@ -503,7 +524,7 @@ impl Execute for HotfixAction {
             }
             Self::Publish { version } => {
                 let version = match version {
-                    Some(v) => v,
+                    Some(v) => resolve_branch_name(&ctx, &config.hotfix_prefix, &v, "hotfix")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.hotfix_prefix, "hotfix")?
@@ -531,7 +552,7 @@ impl Execute for HotfixAction {
             }
             Self::Diff { version } => {
                 let hotfix_name = match version {
-                    Some(v) => v,
+                    Some(v) => resolve_branch_name(&ctx, &config.hotfix_prefix, &v, "hotfix")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.hotfix_prefix, "hotfix")?
@@ -546,8 +567,24 @@ impl Execute for HotfixAction {
                 git::run_git_interactive(&["diff", &format!("{}...{}", base, branch_name)], false)?;
             }
             Self::Pull { rebase, version } => {
+                let version = resolve_branch_name(&ctx, &config.hotfix_prefix, &version, "hotfix")?;
                 let branch_name = format!("{}{}", config.hotfix_prefix, version);
+                if let Ok(current) = ctx.current_branch()
+                    && current.starts_with(&config.hotfix_prefix)
+                    && current != branch_name
+                {
+                    return Err(AppError::Config(format!(
+                        "Cannot pull hotfix '{}' while on hotfix branch '{}'.",
+                        version, current
+                    )));
+                }
                 let remote = ctx.remote_name();
+                git::run_pre_hook(
+                    &ctx,
+                    &config,
+                    "pre-flow-hotfix-pull",
+                    &[&version, &remote, &branch_name],
+                )?;
                 git::run_git_silent(&["checkout", &branch_name], false)?;
                 let mut args = vec!["pull"];
                 if rebase {
@@ -557,14 +594,27 @@ impl Execute for HotfixAction {
                 args.push(&branch_name);
                 git::run_git_interactive(&args, false)?;
                 info!("Hotfix '{}' updated from {}", version, remote);
+                git::run_post_hook(
+                    &ctx,
+                    &config,
+                    "post-flow-hotfix-pull",
+                    &[&version, &remote, &branch_name],
+                );
             }
             Self::Checkout { version } => {
+                let version = resolve_branch_name(&ctx, &config.hotfix_prefix, &version, "hotfix")?;
                 let branch_name = format!("{}{}", config.hotfix_prefix, version);
                 git::run_git_silent(&["checkout", &branch_name], false)?;
             }
             Self::Track { version } => {
                 let branch_name = format!("{}{}", config.hotfix_prefix, version);
                 let remote = ctx.remote_name();
+                git::run_pre_hook(
+                    &ctx,
+                    &config,
+                    "pre-flow-hotfix-track",
+                    &[&version, &remote, &branch_name],
+                )?;
                 git::run_git_silent(
                     &[
                         "checkout",
@@ -575,6 +625,12 @@ impl Execute for HotfixAction {
                     false,
                 )?;
                 info!("Now tracking hotfix '{}' from {}", version, remote);
+                git::run_post_hook(
+                    &ctx,
+                    &config,
+                    "post-flow-hotfix-track",
+                    &[&version, &remote, &branch_name],
+                );
             }
             Self::Rename { new_name, old_name } => {
                 rename_branch_flow(
@@ -593,6 +649,7 @@ impl Execute for HotfixAction {
                 remote,
                 no_remote,
             } => {
+                let version = resolve_branch_name(&ctx, &config.hotfix_prefix, &version, "hotfix")?;
                 let branch_name = format!("{}{}", config.hotfix_prefix, version);
                 let do_force = resolve_bool_pair(
                     force,
@@ -634,6 +691,7 @@ impl Execute for HotfixAction {
                 }
                 let delete_flag = if do_force { "-D" } else { "-d" };
                 git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                unset_branch_base(&ctx, &branch_name);
                 info!("Hotfix branch '{}' deleted", branch_name);
                 git::run_post_hook(
                     &ctx,
@@ -642,16 +700,27 @@ impl Execute for HotfixAction {
                     &[&version, &remote_name, &branch_name],
                 );
             }
-            Self::List { verbose } => {
-                let prefix = config.hotfix_prefix.clone();
-                let branches = ctx.list_local_branches(&prefix)?;
+            Self::List { remote, verbose } => {
+                let remote_name = ctx.remote_name();
+                let (prefix, branches) = if remote {
+                    let p = format!("{}/{}", remote_name, config.hotfix_prefix);
+                    let list = ctx.list_remote_branches(&p)?;
+                    (p, list)
+                } else {
+                    let p = config.hotfix_prefix.clone();
+                    let list = ctx.list_local_branches(&p)?;
+                    (p, list)
+                };
                 if branches.is_empty() {
                     info!("No hotfix branches found.");
                 } else {
                     info!("Hotfix branches:");
                     for b in branches {
-                        let short = b.trim_start_matches(&prefix);
-                        if verbose && let Some(summary) = ctx.branch_summary(&b) {
+                        let short = b.strip_prefix(&prefix).unwrap_or(&b);
+                        if verbose
+                            && !remote
+                            && let Some(summary) = ctx.branch_summary(&b)
+                        {
                             println!("  {} ({})", short, summary);
                         } else {
                             println!("  {}", short);
@@ -667,7 +736,7 @@ impl Execute for HotfixAction {
                 version,
             } => {
                 let hotfix_name = match version {
-                    Some(v) => v,
+                    Some(v) => resolve_branch_name(&ctx, &config.hotfix_prefix, &v, "hotfix")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.hotfix_prefix, "hotfix")?

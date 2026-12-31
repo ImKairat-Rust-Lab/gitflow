@@ -16,6 +16,7 @@
 use crate::cli::Execute;
 use crate::commands::common::{
     check_clean_working_tree_for_rebase, check_clean_working_tree_for_start, resolve_bool_pair,
+    resolve_branch_name,
 };
 use crate::config::GitFlowConfig;
 use crate::error::AppError;
@@ -123,7 +124,7 @@ impl Execute for SupportAction {
                 name,
             } => {
                 let support_name = match name {
-                    Some(n) => n,
+                    Some(n) => resolve_branch_name(&ctx, &config.support_prefix, &n, "support")?,
                     None => {
                         let current = ctx.current_branch()?;
                         git::strip_branch_prefix(&current, &config.support_prefix, "support")?
@@ -134,7 +135,7 @@ impl Execute for SupportAction {
                 let branch_name = format!("{}{}", config.support_prefix, support_name);
                 let base = ctx
                     .config_get(&format!("gitflow.branch.{}.base", branch_name))
-                    .unwrap_or_else(|| config.develop_branch.clone());
+                    .unwrap_or_else(|| config.main_branch.clone());
                 let do_interactive = resolve_bool_pair(
                     interactive,
                     no_interactive,
@@ -169,7 +170,7 @@ impl Execute for SupportAction {
                 } else {
                     info!("Support branches:");
                     for b in branches {
-                        let short = b.trim_start_matches(&prefix);
+                        let short = b.strip_prefix(&prefix).unwrap_or(&b);
                         if verbose && let Some(summary) = ctx.branch_summary(&b) {
                             println!("  {} ({})", short, summary);
                         } else {

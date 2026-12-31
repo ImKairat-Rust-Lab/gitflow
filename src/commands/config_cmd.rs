@@ -111,7 +111,7 @@ impl Execute for ConfigAction {
                 let mut args = vec!["config"];
                 push_scope_args(&mut args, local, global, system, &file);
                 args.extend(["--get-regexp", "^gitflow"]);
-                match git::run_git(&args, false) {
+                match git::run_git_readonly(&args) {
                     Ok(output) => {
                         println!("{}", output);
                     }
@@ -157,7 +157,7 @@ impl Execute for ConfigAction {
             } => {
                 let key = format!("gitflow.branch.{}.base", branch);
                 if get || (!set && base.is_none()) {
-                    if let Ok(val) = git::run_git(&["config", "--get", &key], false) {
+                    if let Ok(val) = git::run_git_readonly(&["config", "--get", &key]) {
                         println!("{}", val);
                     }
                 } else if set || base.is_some() {

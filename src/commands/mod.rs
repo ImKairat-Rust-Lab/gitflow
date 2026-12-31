@@ -24,6 +24,7 @@ pub mod install;
 pub mod log;
 pub mod release;
 pub mod support;
+pub mod topic;
 pub mod version;
 
 pub use bugfix::BugfixAction;

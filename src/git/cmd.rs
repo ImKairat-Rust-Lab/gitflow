@@ -36,12 +36,7 @@ pub fn is_show_commands() -> bool {
     SHOW_COMMANDS.load(Ordering::Relaxed)
 }
 
-pub fn run_git(args: &[&str], dry_run: bool) -> Result<String, AppError> {
-    if dry_run || is_dry_run() {
-        tracing::info!("[dry-run] git {}", args.join(" "));
-        return Ok(String::new());
-    }
-
+fn exec_git_captured(args: &[&str]) -> Result<String, AppError> {
     if is_show_commands() {
         eprintln!("git {}", args.join(" "));
     }
@@ -68,6 +63,20 @@ pub fn run_git(args: &[&str], dry_run: bool) -> Result<String, AppError> {
     Ok(stdout.trim().to_string())
 }
 
+/// Execute a read-only `git` command even when `--dry-run` is active.
+pub fn run_git_readonly(args: &[&str]) -> Result<String, AppError> {
+    exec_git_captured(args)
+}
+
+pub fn run_git(args: &[&str], dry_run: bool) -> Result<String, AppError> {
+    if dry_run || is_dry_run() {
+        eprintln!("[dry-run] git {}", args.join(" "));
+        return Ok(String::new());
+    }
+
+    exec_git_captured(args)
+}
+
 pub fn run_git_silent(args: &[&str], dry_run: bool) -> Result<(), AppError> {
     run_git(args, dry_run)?;
     Ok(())
@@ -75,7 +84,7 @@ pub fn run_git_silent(args: &[&str], dry_run: bool) -> Result<(), AppError> {
 
 pub fn run_git_interactive(args: &[&str], dry_run: bool) -> Result<(), AppError> {
     if dry_run || is_dry_run() {
-        tracing::info!("[dry-run] git {}", args.join(" "));
+        eprintln!("[dry-run] git {}", args.join(" "));
         return Ok(());
     }
 

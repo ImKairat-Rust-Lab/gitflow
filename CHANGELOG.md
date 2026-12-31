@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.6] - 2026-12-31
+
+### Added
+- Shared `topic` module consolidating `feature` and `bugfix` command logic.
+- Optional version auto-detection in `release finish` and `hotfix finish`.
+- `release rename`, `co` alias in `release`/`hotfix`, `list -r` in `release`/`hotfix`, and `pull`/`track` hooks in `release`/`hotfix`.
+- Windows support in `hooks.rs`, `install.rs` (PowerShell completions, `USERPROFILE`, `.exe`), CI matrix (`ubuntu`, `macos`, `windows`), and release workflow (`x86_64-pc-windows-msvc`).
+- `rust-version = "1.85"` in `Cargo.toml` and `git` runtime dependency in `PKGBUILD`/`.SRCINFO`.
+
+### Changed
+- Routed `tracing` logs to `stderr` without timestamps/targets so `stdout` remains clean for scripts and pipes.
+- Removed unused `vendored-openssl` feature from `git2` dependency.
+- Added `run_git_readonly` so `--dry-run` no longer breaks read-only `config list` or `init` checks.
+
+### Fixed
+- `hotfix finish` now applies `filter-flow-hotfix-finish-version`.
+- `feature`/`bugfix finish` now rejects conflicting `rebase` + `squash` combinations coming from `git config`.
+- Stale `.git/.gitflow/MERGE_BASE` markers are automatically cleared if a previous merge was aborted (`git merge --abort`).
+- `gitflow.branch.<name>.base` entries are cleaned up when branches are deleted in `finish` and `delete`.
+- Hooks now always execute with the repository root as working directory; interactive `init` uses relative `.git/hooks` by default.
+- `list` commands use `strip_prefix` instead of `trim_start_matches`; `support rebase` falls back to `main` instead of `develop`.
+- `gitflow install` now supports `--dry-run`, quotes completion paths, and avoids copying the running binary over itself.
+
 ## [1.0.0-beta.5] - 2026-12-31
 
 ### Added

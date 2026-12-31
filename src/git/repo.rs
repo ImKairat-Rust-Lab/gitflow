@@ -69,10 +69,21 @@ pub fn git_config_get(key: &str) -> Option<String> {
 }
 
 pub fn list_branches(prefix: &str) -> Result<Vec<String>, AppError> {
+    list_branches_by_type(prefix, git2::BranchType::Local)
+}
+
+pub fn list_remote_branches(prefix: &str) -> Result<Vec<String>, AppError> {
+    list_branches_by_type(prefix, git2::BranchType::Remote)
+}
+
+fn list_branches_by_type(
+    prefix: &str,
+    branch_type: git2::BranchType,
+) -> Result<Vec<String>, AppError> {
     let repo = Repository::discover(".")
         .map_err(|e| AppError::Config(format!("Not a git repository: {}", e)))?;
     let branches = repo
-        .branches(Some(git2::BranchType::Local))
+        .branches(Some(branch_type))
         .map_err(|e| AppError::Config(format!("Could not list branches: {}", e)))?;
 
     let mut result = Vec::new();
@@ -87,6 +98,18 @@ pub fn list_branches(prefix: &str) -> Result<Vec<String>, AppError> {
         }
     }
     Ok(result)
+}
+
+pub fn get_branch_summary(branch_name: &str) -> Option<String> {
+    let repo = Repository::discover(".").ok()?;
+    let reference = repo
+        .find_branch(branch_name, git2::BranchType::Local)
+        .ok()?;
+    let commit = reference.get().peel_to_commit().ok()?;
+    let short_id = commit.as_object().short_id().ok()?;
+    let short_str = short_id.as_str().unwrap_or("");
+    let summary = commit.summary().unwrap_or("");
+    Some(format!("{} {}", short_str, summary))
 }
 
 pub fn get_remote_name() -> String {

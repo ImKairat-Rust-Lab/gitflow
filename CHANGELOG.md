@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.4] - 2026-12-31
+
+### Added
+- Global `--dry-run` flag to preview git commands and hooks without modifying the repository.
+- `gitflow completions <shell>` subcommand for Bash, Zsh, Fish, PowerShell, and Elvish.
+- Flag forwarding in `gitflow finish` (`-F`, `-k`, `-r`, `-S`, `-D`, `-p`, `-b`, `-s`, `-m`, `-n`, `-T`, `-f`).
+- Optional branch name auto-detection in `feature finish` and `bugfix finish`.
+- `-p`/`--push` in `feature finish` and `bugfix finish`, `-S`/`--squash` and `-D`/`--force-delete` in `bugfix finish`, `-r`/`--rebase` in `pull`.
+- `diff`, `pull`, `checkout` subcommands and `-b`/`--nobackmerge`, `-D`/`--force-delete`, `-T`/`--tagname`, `-f`/`--messagefile` flags in `release` and `hotfix`.
+- `gitflow config unset` and `--local`/`--global` scope flags for `config set`/`unset`.
+- Automatic recording of `gitflow.branch.<name>.base` on `start` for all branch types.
+- Verbose commit summary output for `release list -v`, `hotfix list -v`, and `support list -v`.
+- `pre-flow-*-publish` / `post-flow-*-publish` hooks for `bugfix`, `release`, and `hotfix`.
+- GitHub Actions release workflow (`.github/workflows/release.yml`).
+
+### Fixed
+- `feature finish --rebase` and `bugfix finish --rebase` now rebase the feature/bugfix branch onto `develop` before merging.
+- `feature list -r` and `bugfix list -r` now list remote branches properly.
+- `init` now respects `-f`/`--force` when already initialized and allows an empty `versiontag` interactively.
+- Hook discovery now respects `core.hooksPath` and works in Git worktrees and submodules.
+- Removed unused dependencies from `Cargo.toml` and moved `[profile.release]` into `Cargo.toml`.
+
 ## [1.0.0-beta.3] - 2026-06-10
 
 ### Fixed

@@ -38,6 +38,22 @@ pub enum ReleaseAction {
         #[arg(short = 'p', long)]
         push: bool,
 
+        /// Skip back-merging into develop
+        #[arg(short = 'b', long)]
+        nobackmerge: bool,
+
+        /// Force delete release branch after finish
+        #[arg(short = 'D', long)]
+        force_delete: bool,
+
+        /// Use the given tag name instead of the default
+        #[arg(short = 'T', long)]
+        tagname: Option<String>,
+
+        /// Read the tag message from a file
+        #[arg(short = 'f', long)]
+        messagefile: Option<std::path::PathBuf>,
+
         version: String,
     },
     Publish {
@@ -45,6 +61,20 @@ pub enum ReleaseAction {
     },
     Track {
         name: String,
+    },
+    /// Show diff deviating from base branch
+    Diff {
+        version: Option<String>,
+    },
+    /// Pull changes from remote release branch
+    Pull {
+        #[arg(short = 'r', long)]
+        rebase: bool,
+        version: String,
+    },
+    /// Checkout a release branch
+    Checkout {
+        version: String,
     },
     List {
         #[arg(short = 'v', long)]
@@ -79,6 +109,15 @@ impl Execute for ReleaseAction {
 
                 info!("Starting release: {}", version);
                 git::run_git_silent(&["checkout", "-b", &branch_name, &base], false)?;
+                git::run_git_silent(
+                    &[
+                        "config",
+                        "--local",
+                        &format!("gitflow.branch.{}.base", branch_name),
+                        &base,
+                    ],
+                    false,
+                )?;
 
                 git::run_hook("post-flow-release-start", &[&version, &base])?;
             }
@@ -87,9 +126,14 @@ impl Execute for ReleaseAction {
                 common,
                 tagging,
                 push,
+                nobackmerge,
+                force_delete,
+                tagname,
+                messagefile,
             } => {
                 let branch_name = format!("{}{}", config.release_prefix, version);
-                let tag_name = format!("{}{}", config.version_tag_prefix, version);
+                let tag_name =
+                    tagname.unwrap_or_else(|| format!("{}{}", config.version_tag_prefix, version));
 
                 // Workspace safety check
                 if !git::is_working_tree_clean()? {
@@ -117,47 +161,94 @@ impl Execute for ReleaseAction {
                         tag_args.push("-s".to_string());
                     }
 
-                    let msg = tagging
-                        .message
-                        .unwrap_or_else(|| format!("Release {}", version));
-                    tag_args.push("-m".to_string());
-                    tag_args.push(msg);
+                    if let Some(file) = messagefile {
+                        tag_args.push("-F".to_string());
+                        tag_args.push(file.to_string_lossy().to_string());
+                    } else {
+                        let msg = tagging
+                            .message
+                            .unwrap_or_else(|| format!("Release {}", version));
+                        tag_args.push("-m".to_string());
+                        tag_args.push(msg);
+                    }
                     tag_args.push(tag_name.clone());
 
                     let tag_args_refs: Vec<&str> = tag_args.iter().map(|s| s.as_str()).collect();
                     git::run_git_interactive(&tag_args_refs, false)?;
                 }
 
-                // Merge into develop
-                git::run_git_silent(&["checkout", &config.develop_branch], false)?;
-                git::run_git_interactive(&["merge", "--no-ff", &branch_name], false)?;
+                // Merge into develop unless --nobackmerge is set
+                if !nobackmerge {
+                    git::run_git_silent(&["checkout", &config.develop_branch], false)?;
+                    git::run_git_interactive(&["merge", "--no-ff", &branch_name], false)?;
+                }
 
                 // Delete branch
                 if !common.keep {
-                    git::run_git_silent(&["branch", "-d", &branch_name], false)?;
+                    let delete_flag = if force_delete { "-D" } else { "-d" };
+                    git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
                 }
 
                 if push {
                     let remote = git::get_remote_name();
                     git::run_git_silent(&["push", &remote, &config.main_branch], false)?;
-                    git::run_git_silent(&["push", &remote, &config.develop_branch], false)?;
+                    if !nobackmerge {
+                        git::run_git_silent(&["push", &remote, &config.develop_branch], false)?;
+                    }
                     if !tagging.notag {
                         git::run_git_silent(&["push", &remote, &tag_name], false)?;
                     }
                 }
 
                 info!(
-                    "Release '{}' finished. Merged into '{}' and '{}'.",
-                    version, config.main_branch, config.develop_branch
+                    "Release '{}' finished. Merged into '{}'{}.",
+                    version,
+                    config.main_branch,
+                    if nobackmerge {
+                        String::new()
+                    } else {
+                        format!(" and '{}'", config.develop_branch)
+                    }
                 );
 
                 git::run_hook("post-flow-release-finish", &[&version])?;
             }
             Self::Publish { version } => {
                 let branch_name = format!("{}{}", config.release_prefix, version);
+                git::run_hook("pre-flow-release-publish", &[&version])?;
+
                 let remote = git::get_remote_name();
                 git::run_git_silent(&["push", "-u", &remote, &branch_name], false)?;
                 info!("Release '{}' published to {}", version, remote);
+
+                git::run_hook("post-flow-release-publish", &[&version])?;
+            }
+            Self::Diff { version } => {
+                let current = git::current_branch()?;
+                let release_name =
+                    version.unwrap_or_else(|| current.replace(&config.release_prefix, ""));
+                let branch_name = format!("{}{}", config.release_prefix, release_name);
+                let base = git::git_config_get(&format!("gitflow.branch.{}.base", branch_name))
+                    .unwrap_or_else(|| config.develop_branch.clone());
+
+                git::run_git_interactive(&["diff", &format!("{}..{}", base, branch_name)], false)?;
+            }
+            Self::Pull { rebase, version } => {
+                let branch_name = format!("{}{}", config.release_prefix, version);
+                let remote = git::get_remote_name();
+                git::run_git_silent(&["checkout", &branch_name], false)?;
+                let mut args = vec!["pull"];
+                if rebase {
+                    args.push("--rebase");
+                }
+                args.push(&remote);
+                args.push(&branch_name);
+                git::run_git_interactive(&args, false)?;
+                info!("Release '{}' updated from {}", version, remote);
+            }
+            Self::Checkout { version } => {
+                let branch_name = format!("{}{}", config.release_prefix, version);
+                git::run_git_silent(&["checkout", &branch_name], false)?;
             }
             Self::Delete {
                 version,
@@ -189,7 +280,7 @@ impl Execute for ReleaseAction {
                 )?;
                 info!("Now tracking release '{}' from {}", name, remote);
             }
-            Self::List { verbose: _ } => {
+            Self::List { verbose } => {
                 let prefix = config.release_prefix.clone();
                 let branches = git::list_branches(&prefix)?;
                 if branches.is_empty() {
@@ -197,7 +288,12 @@ impl Execute for ReleaseAction {
                 } else {
                     info!("Release branches:");
                     for b in branches {
-                        println!("  {}", b.trim_start_matches(&prefix));
+                        let short = b.trim_start_matches(&prefix);
+                        if verbose && let Some(summary) = git::get_branch_summary(&b) {
+                            println!("  {} ({})", short, summary);
+                        } else {
+                            println!("  {}", short);
+                        }
                     }
                 }
             }

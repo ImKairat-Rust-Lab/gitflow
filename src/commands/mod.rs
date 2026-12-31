@@ -29,7 +29,7 @@ pub mod version;
 pub use bugfix::BugfixAction;
 pub use config_cmd::ConfigAction;
 pub use feature::FeatureAction;
-pub use finish::run_finish_auto;
+pub use finish::FinishArgs;
 pub use hotfix::HotfixAction;
 pub use init::InitArgs;
 pub use install::run_install;

@@ -15,9 +15,20 @@
 
 use crate::error::AppError;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static DRY_RUN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_dry_run(enabled: bool) {
+    DRY_RUN.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_dry_run() -> bool {
+    DRY_RUN.load(Ordering::Relaxed)
+}
 
 pub fn run_git(args: &[&str], dry_run: bool) -> Result<String, AppError> {
-    if dry_run {
+    if dry_run || is_dry_run() {
         tracing::info!("[dry-run] git {}", args.join(" "));
         return Ok(String::new());
     }
@@ -50,7 +61,7 @@ pub fn run_git_silent(args: &[&str], dry_run: bool) -> Result<(), AppError> {
 }
 
 pub fn run_git_interactive(args: &[&str], dry_run: bool) -> Result<(), AppError> {
-    if dry_run {
+    if dry_run || is_dry_run() {
         tracing::info!("[dry-run] git {}", args.join(" "));
         return Ok(());
     }

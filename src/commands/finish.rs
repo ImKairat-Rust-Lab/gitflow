@@ -19,75 +19,117 @@ use crate::commands::{BugfixAction, FeatureAction, HotfixAction, ReleaseAction};
 use crate::config::GitFlowConfig;
 use crate::error::AppError;
 use crate::git;
+use clap::Args;
+use std::path::PathBuf;
 use tracing::info;
 
-pub fn run_finish_auto() -> Result<(), AppError> {
-    let config = GitFlowConfig::load()?;
-    let current = git::current_branch()?;
+#[derive(Args, Debug, Clone)]
+pub struct FinishArgs {
+    #[command(flatten)]
+    pub common: CommonFinishFlags,
 
-    let common = CommonFinishFlags {
-        fetch: false,
-        keep: false,
-    };
+    #[command(flatten)]
+    pub tagging: TaggingFlags,
 
-    let tagging = TaggingFlags {
-        sign: false,
-        message: None,
-        notag: false,
-    };
+    /// Rebase instead of merge (feature/bugfix)
+    #[arg(short = 'r', long, conflicts_with = "squash")]
+    pub rebase: bool,
 
-    if current.starts_with(&config.feature_prefix) {
-        let name = current
-            .trim_start_matches(&config.feature_prefix)
-            .to_string();
-        info!("Auto-detected feature branch: {}", name);
-        FeatureAction::Finish {
-            name,
-            common,
-            rebase: false,
-            squash: false,
-            force_delete: false,
+    /// Squash during merge (feature/bugfix)
+    #[arg(short = 'S', long, conflicts_with = "rebase")]
+    pub squash: bool,
+
+    /// Force delete branch after finish
+    #[arg(short = 'D', long)]
+    pub force_delete: bool,
+
+    /// Push to remote after finishing
+    #[arg(short = 'p', long)]
+    pub push: bool,
+
+    /// Skip back-merging into develop (release/hotfix)
+    #[arg(short = 'b', long)]
+    pub nobackmerge: bool,
+
+    /// Use the given tag name instead of the default (release/hotfix)
+    #[arg(short = 'T', long)]
+    pub tagname: Option<String>,
+
+    /// Read the tag message from a file (release/hotfix)
+    #[arg(short = 'f', long)]
+    pub messagefile: Option<PathBuf>,
+}
+
+impl Execute for FinishArgs {
+    fn execute(self) -> Result<(), AppError> {
+        let config = GitFlowConfig::load()?;
+        let current = git::current_branch()?;
+
+        if current.starts_with(&config.feature_prefix) {
+            let name = current
+                .trim_start_matches(&config.feature_prefix)
+                .to_string();
+            info!("Auto-detected feature branch: {}", name);
+            FeatureAction::Finish {
+                name: Some(name),
+                common: self.common,
+                rebase: self.rebase,
+                squash: self.squash,
+                force_delete: self.force_delete,
+                push: self.push,
+            }
+            .execute()
+        } else if current.starts_with(&config.release_prefix) {
+            let version = current
+                .trim_start_matches(&config.release_prefix)
+                .to_string();
+            info!("Auto-detected release branch: {}", version);
+            ReleaseAction::Finish {
+                version,
+                common: self.common,
+                tagging: self.tagging,
+                push: self.push,
+                nobackmerge: self.nobackmerge,
+                force_delete: self.force_delete,
+                tagname: self.tagname,
+                messagefile: self.messagefile,
+            }
+            .execute()
+        } else if current.starts_with(&config.hotfix_prefix) {
+            let version = current
+                .trim_start_matches(&config.hotfix_prefix)
+                .to_string();
+            info!("Auto-detected hotfix branch: {}", version);
+            HotfixAction::Finish {
+                version,
+                common: self.common,
+                tagging: self.tagging,
+                push: self.push,
+                nobackmerge: self.nobackmerge,
+                force_delete: self.force_delete,
+                tagname: self.tagname,
+                messagefile: self.messagefile,
+            }
+            .execute()
+        } else if current.starts_with(&config.bugfix_prefix) {
+            let name = current
+                .trim_start_matches(&config.bugfix_prefix)
+                .to_string();
+            info!("Auto-detected bugfix branch: {}", name);
+            BugfixAction::Finish {
+                name: Some(name),
+                common: self.common,
+                rebase: self.rebase,
+                squash: self.squash,
+                force_delete: self.force_delete,
+                push: self.push,
+            }
+            .execute()
+        } else {
+            Err(AppError::Config(format!(
+                "Branch '{}' does not match any Gitflow prefixes. Please use specific finish commands (e.g., 'gitflow feature finish').",
+                current
+            )))
         }
-        .execute()
-    } else if current.starts_with(&config.release_prefix) {
-        let version = current
-            .trim_start_matches(&config.release_prefix)
-            .to_string();
-        info!("Auto-detected release branch: {}", version);
-        ReleaseAction::Finish {
-            version,
-            common,
-            tagging,
-            push: false,
-        }
-        .execute()
-    } else if current.starts_with(&config.hotfix_prefix) {
-        let version = current
-            .trim_start_matches(&config.hotfix_prefix)
-            .to_string();
-        info!("Auto-detected hotfix branch: {}", version);
-        HotfixAction::Finish {
-            version,
-            common,
-            tagging,
-            push: false,
-        }
-        .execute()
-    } else if current.starts_with(&config.bugfix_prefix) {
-        let name = current
-            .trim_start_matches(&config.bugfix_prefix)
-            .to_string();
-        info!("Auto-detected bugfix branch: {}", name);
-        BugfixAction::Finish {
-            name,
-            common,
-            rebase: false,
-        }
-        .execute()
-    } else {
-        Err(AppError::Config(format!(
-            "Branch '{}' does not match any Gitflow prefixes. Please use specific finish commands (e.g., 'gitflow feature finish').",
-            current
-        )))
     }
 }

@@ -31,10 +31,23 @@ pub enum BugfixAction {
         #[command(flatten)]
         common: CommonFinishFlags,
 
-        #[arg(short = 'r', long)]
+        /// Rebase instead of merge
+        #[arg(short = 'r', long, conflicts_with = "squash")]
         rebase: bool,
 
-        name: String,
+        /// Squash bugfix during merge
+        #[arg(short = 'S', long, conflicts_with = "rebase")]
+        squash: bool,
+
+        /// Force delete bugfix branch after finish
+        #[arg(short = 'D', long)]
+        force_delete: bool,
+
+        /// Push to remote after finishing
+        #[arg(short = 'p', long)]
+        push: bool,
+
+        name: Option<String>,
     },
     Publish {
         name: String,
@@ -56,6 +69,10 @@ pub enum BugfixAction {
         name: Option<String>,
     },
     Pull {
+        /// Rebase instead of merge
+        #[arg(short = 'r', long)]
+        rebase: bool,
+
         name: String,
     },
     Delete {
@@ -84,6 +101,15 @@ impl Execute for BugfixAction {
 
                 info!("Starting bugfix: {}", name);
                 git::run_git_silent(&["checkout", "-b", &branch_name, &base], false)?;
+                git::run_git_silent(
+                    &[
+                        "config",
+                        "--local",
+                        &format!("gitflow.branch.{}.base", branch_name),
+                        &base,
+                    ],
+                    false,
+                )?;
 
                 git::run_hook("post-flow-bugfix-start", &[&name, &base])?;
             }
@@ -91,7 +117,25 @@ impl Execute for BugfixAction {
                 name,
                 common,
                 rebase,
+                squash,
+                force_delete,
+                push,
             } => {
+                let name = match name {
+                    Some(n) => n,
+                    None => {
+                        let current = git::current_branch()?;
+                        current
+                            .strip_prefix(&config.bugfix_prefix)
+                            .ok_or_else(|| {
+                                AppError::Config(format!(
+                                    "Current branch '{}' is not a bugfix branch. Please specify a name.",
+                                    current
+                                ))
+                            })?
+                            .to_string()
+                    }
+                };
                 let branch_name = format!("{}{}", config.bugfix_prefix, name);
 
                 // Workspace safety check
@@ -109,16 +153,31 @@ impl Execute for BugfixAction {
                     git::run_git_silent(&["fetch", &remote], false)?;
                 }
 
+                // Rebase bugfix branch onto develop first if requested
+                if rebase {
+                    git::run_git_silent(&["checkout", &branch_name], false)?;
+                    git::run_git_interactive(&["rebase", &config.develop_branch], false)?;
+                }
+
                 git::run_git_silent(&["checkout", &config.develop_branch], false)?;
 
-                if rebase {
-                    git::run_git_interactive(&["rebase", &branch_name], false)?;
+                if squash {
+                    git::run_git_interactive(&["merge", "--squash", &branch_name], false)?;
+                    git::run_git_interactive(
+                        &["commit", "-m", &format!("Finish bugfix {}", name)],
+                        false,
+                    )?;
                 } else {
                     git::run_git_interactive(&["merge", "--no-ff", &branch_name], false)?;
                 }
 
                 if !common.keep {
-                    git::run_git_silent(&["branch", "-d", &branch_name], false)?;
+                    let delete_flag = if force_delete { "-D" } else { "-d" };
+                    git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                }
+
+                if push {
+                    git::run_git_silent(&["push", &remote, &config.develop_branch], false)?;
                 }
 
                 info!(
@@ -130,9 +189,13 @@ impl Execute for BugfixAction {
             }
             Self::Publish { name } => {
                 let branch_name = format!("{}{}", config.bugfix_prefix, name);
+                git::run_hook("pre-flow-bugfix-publish", &[&name])?;
+
                 let remote = git::get_remote_name();
                 git::run_git_silent(&["push", "-u", &remote, &branch_name], false)?;
                 info!("Bugfix '{}' published to {}", name, remote);
+
+                git::run_hook("post-flow-bugfix-publish", &[&name])?;
             }
             Self::Track { name } => {
                 let branch_name = format!("{}{}", config.bugfix_prefix, name);
@@ -205,11 +268,17 @@ impl Execute for BugfixAction {
                     return Err(AppError::Config("Branch name is required".to_string()));
                 }
             }
-            Self::Pull { name } => {
+            Self::Pull { rebase, name } => {
                 let branch_name = format!("{}{}", config.bugfix_prefix, name);
                 let remote = git::get_remote_name();
                 git::run_git_silent(&["checkout", &branch_name], false)?;
-                git::run_git_silent(&["pull", &remote, &branch_name], false)?;
+                let mut args = vec!["pull"];
+                if rebase {
+                    args.push("--rebase");
+                }
+                args.push(&remote);
+                args.push(&branch_name);
+                git::run_git_interactive(&args, false)?;
                 info!("Bugfix '{}' updated from {}", name, remote);
             }
             Self::Delete {
@@ -229,12 +298,15 @@ impl Execute for BugfixAction {
             }
             Self::List { remote } => {
                 let remote_name = git::get_remote_name();
-                let prefix = if remote {
-                    format!("remotes/{}/{}", remote_name, config.bugfix_prefix)
+                let (prefix, branches) = if remote {
+                    let p = format!("{}/{}", remote_name, config.bugfix_prefix);
+                    let list = git::list_remote_branches(&p)?;
+                    (p, list)
                 } else {
-                    config.bugfix_prefix.clone()
+                    let p = config.bugfix_prefix.clone();
+                    let list = git::list_branches(&p)?;
+                    (p, list)
                 };
-                let branches = git::list_branches(&prefix)?;
                 if branches.is_empty() {
                     info!("No bugfix branches found.");
                 } else {

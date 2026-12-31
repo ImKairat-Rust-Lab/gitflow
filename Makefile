@@ -22,6 +22,6 @@ clippy:
 	@cargo clippy --fix
 
 check-release:
+	@cargo fmt --check
+	@cargo clippy -- -D warnings
 	@cargo test --release
-	@cargo fmt
-	@cargo clippy

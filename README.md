@@ -68,24 +68,52 @@ Set up your repository with the Gitflow structure:
 gitflow init
 ```
 
-### Feature Management
+### Feature & Bugfix Management
 
 ```bash
 # Start a new feature branch from develop
 gitflow feature start my-awesome-feature
 
-# Finish the feature (merge into develop and delete the branch)
+# Finish the feature (merge into develop and delete the branch; name is optional on current branch)
 gitflow feature finish my-awesome-feature
+
+# Rebase or squash on finish, or preview with --dry-run
+gitflow --dry-run feature finish --rebase
+gitflow bugfix start login-crash
+gitflow bugfix finish --squash
 ```
 
-### Release Management
+### Release, Hotfix & Support Management
 
 ```bash
-# Start a new release
+# Start and finish a release (merges into main and develop, creates tag)
 gitflow release start 1.0.0
-
-# Finish the release (merge into main and develop, then tag)
 gitflow release finish 1.0.0
+
+# Start and finish a hotfix
+gitflow hotfix start 1.0.1
+gitflow hotfix finish 1.0.1 --push
+
+# Start a support branch from a specific tag or commit
+gitflow support start 1.x v1.0.0
+
+# Auto-detect and finish the current branch
+gitflow finish
+```
+
+### Configuration, Logs & Utilities
+
+```bash
+# View, set, or unset gitflow settings stored in .git/config
+gitflow config list
+gitflow config set origin upstream
+gitflow config unset origin
+
+# View commits deviating from the branch's base
+gitflow log
+
+# Install binary to ~/.local/bin and configure shell completions (Linux/macOS)
+gitflow install
 ```
 
 ### Shell Completions
@@ -98,6 +126,11 @@ source <(gitflow completions bash)
 **Zsh (`~/.zshrc`):**
 ```bash
 source <(gitflow completions zsh)
+```
+
+**Fish:**
+```bash
+gitflow completions fish > ~/.config/fish/completions/gitflow.fish
 ```
 
 ---
@@ -114,10 +147,10 @@ source <(gitflow completions zsh)
 ## Roadmap
 
 - [x] Full CLI argument parsing and validation.
-- [x] Shell completion generation.
+- [x] Shell completion generation (`gitflow completions` and `gitflow install`).
 - [x] Integration with `git2-rs` for native Git operations.
-- [x] Configuration file support (`.gitflow`).
-- [x] GPG signing for release tags.
+- [x] Git configuration management (`gitflow config`, stored in `.git/config`).
+- [x] GPG signing for release/hotfix tags and `--dry-run` mode.
 
 ---
 

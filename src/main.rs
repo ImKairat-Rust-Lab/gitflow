@@ -26,6 +26,10 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     let args = cli::Cli::parse();
 
+    if args.dry_run {
+        git::set_dry_run(true);
+    }
+
     args.command.execute()?;
 
     Ok(())

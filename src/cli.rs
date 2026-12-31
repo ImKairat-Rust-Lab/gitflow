@@ -14,11 +14,12 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::commands::{
-    BugfixAction, ConfigAction, FeatureAction, HotfixAction, InitArgs, LogArgs, ReleaseAction,
-    SupportAction, VersionArgs,
+    BugfixAction, ConfigAction, FeatureAction, FinishArgs, HotfixAction, InitArgs, LogArgs,
+    ReleaseAction, SupportAction, VersionArgs,
 };
 use crate::error::AppError;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -29,6 +30,10 @@ use clap::{Parser, Subcommand};
     styles = clap::builder::Styles::styled()
 )]
 pub struct Cli {
+    /// Show what commands would be executed without making any changes
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+
     #[command(subcommand)]
     pub command: GitFlowCommands,
 }
@@ -72,7 +77,7 @@ pub enum GitFlowCommands {
     },
 
     /// Automatically finish the current branch (feature, release, hotfix, or bugfix)
-    Finish,
+    Finish(FinishArgs),
 
     /// Shows version information
     Version(VersionArgs),
@@ -84,6 +89,12 @@ pub enum GitFlowCommands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+
+    /// Generate shell completions (bash, zsh, fish, powershell, elvish)
+    Completions {
+        /// Shell to generate completions for
+        shell: Shell,
     },
 }
 
@@ -100,11 +111,16 @@ impl Execute for GitFlowCommands {
             Self::Hotfix { action } => action.execute(),
             Self::Support { action } => action.execute(),
             Self::Bugfix { action } => action.execute(),
-            Self::Finish => crate::commands::run_finish_auto(),
+            Self::Finish(args) => args.execute(),
             Self::Install => crate::commands::run_install(),
             Self::Version(args) => args.execute(),
             Self::Log(args) => args.execute(),
             Self::Config { action } => action.execute(),
+            Self::Completions { shell } => {
+                let mut cmd = Cli::command();
+                generate(shell, &mut cmd, "gitflow", &mut std::io::stdout());
+                Ok(())
+            }
         }
     }
 }

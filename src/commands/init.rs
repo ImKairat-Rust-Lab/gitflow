@@ -34,11 +34,21 @@ pub struct InitArgs {
 impl Execute for InitArgs {
     /// Entry point for the `init` command.
     fn execute(self) -> Result<(), AppError> {
+        // Check if already initialized when --force is not specified
+        let already_initialized = (git::git_config_get("gitflow.branch.main").is_some()
+            || git::git_config_get("gitflow.branch.master").is_some())
+            && git::git_config_get("gitflow.branch.develop").is_some();
+
+        if already_initialized && !self.force {
+            info!(
+                "Already initialized for gitflow. To force reinitialization use: gitflow init -f"
+            );
+            return Ok(());
+        }
+
         // Helper: reads from git config, falls back to default if key is missing.
         let get_or_default = |key: &str, default: &str| -> String {
-            // `git config --get` returns an error if the key doesn't exist.
-            // We silently fall back to the default to avoid breaking the first run.
-            git::run_git(&["config", "--get", key], false).unwrap_or_else(|_| default.to_string())
+            git::git_config_get(key).unwrap_or_else(|| default.to_string())
         };
 
         // Validator: rejects empty strings and whitespace.
@@ -47,6 +57,15 @@ impl Execute for InitArgs {
             if input.trim().is_empty() {
                 Err("Value cannot be empty".into())
             } else if input.contains(char::is_whitespace) {
+                Err("Value must not contain spaces".into())
+            } else {
+                Ok(())
+            }
+        };
+
+        // Validator for version tag prefix: allows empty string (standard gitflow-avh default), rejects whitespace.
+        let tag_validator = |input: &String| -> Result<(), String> {
+            if input.contains(char::is_whitespace) {
                 Err("Value must not contain spaces".into())
             } else {
                 Ok(())
@@ -113,7 +132,7 @@ impl Execute for InitArgs {
             let vtag = prompt(
                 "Version tag prefix?",
                 &get_or_default("gitflow.prefix.versiontag", "v"),
-                validator,
+                tag_validator,
             )?;
             (
                 main, develop, feature, bugfix, release, hotfix, support, vtag,

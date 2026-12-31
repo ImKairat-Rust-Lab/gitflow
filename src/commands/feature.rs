@@ -45,7 +45,11 @@ pub enum FeatureAction {
         #[arg(short = 'D', long)]
         force_delete: bool,
 
-        name: String,
+        /// Push to remote after finishing
+        #[arg(short = 'p', long)]
+        push: bool,
+
+        name: Option<String>,
     },
     Publish {
         name: String,
@@ -55,6 +59,10 @@ pub enum FeatureAction {
     },
     /// Pull changes from remote feature branch
     Pull {
+        /// Rebase instead of merge
+        #[arg(short = 'r', long)]
+        rebase: bool,
+
         name: String,
     },
     Diff {
@@ -98,6 +106,15 @@ impl Execute for FeatureAction {
 
                 info!("Starting feature: {}", name);
                 git::run_git_silent(&["checkout", "-b", &branch_name, &base], false)?;
+                git::run_git_silent(
+                    &[
+                        "config",
+                        "--local",
+                        &format!("gitflow.branch.{}.base", branch_name),
+                        &base,
+                    ],
+                    false,
+                )?;
                 info!("Switched to a new branch '{}'", branch_name);
 
                 git::run_hook("post-flow-feature-start", &[&name, &base])?;
@@ -108,7 +125,23 @@ impl Execute for FeatureAction {
                 rebase,
                 squash,
                 force_delete,
+                push,
             } => {
+                let name = match name {
+                    Some(n) => n,
+                    None => {
+                        let current = git::current_branch()?;
+                        current
+                            .strip_prefix(&config.feature_prefix)
+                            .ok_or_else(|| {
+                                AppError::Config(format!(
+                                    "Current branch '{}' is not a feature branch. Please specify a name.",
+                                    current
+                                ))
+                            })?
+                            .to_string()
+                    }
+                };
                 let branch_name = format!("{}{}", config.feature_prefix, name);
 
                 // Workspace safety check
@@ -126,13 +159,17 @@ impl Execute for FeatureAction {
                     git::run_git_silent(&["fetch", &remote], false)?;
                 }
 
+                // Rebase feature branch onto develop first if requested
+                if rebase {
+                    git::run_git_silent(&["checkout", &branch_name], false)?;
+                    git::run_git_interactive(&["rebase", &config.develop_branch], false)?;
+                }
+
                 // Checkout develop
                 git::run_git_silent(&["checkout", &config.develop_branch], false)?;
 
-                // Merge/Rebase/Squash
-                if rebase {
-                    git::run_git_interactive(&["rebase", &branch_name], false)?;
-                } else if squash {
+                // Merge/Squash
+                if squash {
                     git::run_git_interactive(&["merge", "--squash", &branch_name], false)?;
                     git::run_git_interactive(
                         &["commit", "-m", &format!("Finish feature {}", name)],
@@ -146,6 +183,10 @@ impl Execute for FeatureAction {
                 if !common.keep {
                     let delete_flag = if force_delete { "-D" } else { "-d" };
                     git::run_git_silent(&["branch", delete_flag, &branch_name], false)?;
+                }
+
+                if push {
+                    git::run_git_silent(&["push", &remote, &config.develop_branch], false)?;
                 }
 
                 info!(
@@ -179,21 +220,30 @@ impl Execute for FeatureAction {
                 )?;
                 info!("Now tracking feature '{}' from {}", name, remote);
             }
-            Self::Pull { name } => {
+            Self::Pull { rebase, name } => {
                 let branch_name = format!("{}{}", config.feature_prefix, name);
                 let remote = git::get_remote_name();
                 git::run_git_silent(&["checkout", &branch_name], false)?;
-                git::run_git_silent(&["pull", &remote, &branch_name], false)?;
+                let mut args = vec!["pull"];
+                if rebase {
+                    args.push("--rebase");
+                }
+                args.push(&remote);
+                args.push(&branch_name);
+                git::run_git_interactive(&args, false)?;
                 info!("Feature '{}' updated from {}", name, remote);
             }
             Self::List { remote } => {
                 let remote_name = git::get_remote_name();
-                let prefix = if remote {
-                    format!("remotes/{}/{}", remote_name, config.feature_prefix)
+                let (prefix, branches) = if remote {
+                    let p = format!("{}/{}", remote_name, config.feature_prefix);
+                    let list = git::list_remote_branches(&p)?;
+                    (p, list)
                 } else {
-                    config.feature_prefix.clone()
+                    let p = config.feature_prefix.clone();
+                    let list = git::list_branches(&p)?;
+                    (p, list)
                 };
-                let branches = git::list_branches(&prefix)?;
                 if branches.is_empty() {
                     info!("No feature branches found.");
                 } else {

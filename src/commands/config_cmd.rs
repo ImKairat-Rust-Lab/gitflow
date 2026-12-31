@@ -23,7 +23,26 @@ pub enum ConfigAction {
     /// Show the git-flow configurations
     List,
     /// Set the git-flow configuration option to the given value
-    Set { option: String, value: String },
+    Set {
+        /// Write to local repository config
+        #[arg(long, conflicts_with = "global")]
+        local: bool,
+        /// Write to global user config
+        #[arg(long, conflicts_with = "local")]
+        global: bool,
+        option: String,
+        value: String,
+    },
+    /// Remove a git-flow configuration option
+    Unset {
+        /// Remove from local repository config
+        #[arg(long, conflicts_with = "global")]
+        local: bool,
+        /// Remove from global user config
+        #[arg(long, conflicts_with = "local")]
+        global: bool,
+        option: String,
+    },
     /// Set the given base for the given branch
     Base {
         #[arg(long)]
@@ -46,13 +65,46 @@ impl Execute for ConfigAction {
                     println!("No gitflow configuration found.");
                 }
             },
-            Self::Set { option, value } => {
+            Self::Set {
+                local,
+                global,
+                option,
+                value,
+            } => {
                 let key = if option.starts_with("gitflow.") {
                     option
                 } else {
                     format!("gitflow.{}", option)
                 };
-                git::run_git_silent(&["config", &key, &value], false)?;
+                let mut args = vec!["config"];
+                if local {
+                    args.push("--local");
+                } else if global {
+                    args.push("--global");
+                }
+                args.push(&key);
+                args.push(&value);
+                git::run_git_silent(&args, false)?;
+            }
+            Self::Unset {
+                local,
+                global,
+                option,
+            } => {
+                let key = if option.starts_with("gitflow.") {
+                    option
+                } else {
+                    format!("gitflow.{}", option)
+                };
+                let mut args = vec!["config"];
+                if local {
+                    args.push("--local");
+                } else if global {
+                    args.push("--global");
+                }
+                args.push("--unset");
+                args.push(&key);
+                git::run_git_silent(&args, false)?;
             }
             Self::Base {
                 get,

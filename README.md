@@ -112,7 +112,7 @@ gitflow config unset origin
 # View commits deviating from the branch's base
 gitflow log
 
-# Install binary to ~/.local/bin and configure shell completions (Linux/macOS)
+# Install binary to ~/.local/bin and configure shell completions (Linux/macOS/Windows)
 gitflow install
 ```
 

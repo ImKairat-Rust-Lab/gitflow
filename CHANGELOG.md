@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.5] - 2026-12-31
+
+### Added
+- Global `--showcommands` flag to print each executed git command.
+- Top-level `gitflow publish`, `gitflow delete`, and `gitflow rebase` with automatic branch type detection.
+- `rename` subcommand and `co` alias for `checkout` in `feature` and `bugfix`.
+- `--no-*` counterparts for all boolean flags, with defaults read from `gitflow.<type>.<command>.<flag>` git config (CLI > config > default).
+- `--squash-info`, `--ff`/`--no-ff`, `--keepremote`, `--keeplocal`, and `--preserve-merges` in `finish` commands.
+- `release finish`: `--pushproduction`, `--pushdevelop`, `--pushtag`, `--nodevelopmerge`, `--ff-master`, `-e`/`--edit`.
+- `release branch` to release an arbitrary branch directly into main with a tag.
+- `--local`/`--global`/`--system`/`--file` scope flags in `init` and `config`.
+- Support for `gitflow.allowdirty`, `gitflow.multi-hotfix`, and `rebase.autostash`.
+- Resuming `feature`/`bugfix finish` after resolving merge conflicts.
+- Additional `pre-flow-*`/`post-flow-*` hooks (`track`, `pull`, `delete`, `release branch`).
+
 ## [1.0.0-beta.4] - 2026-12-31
 
 ### Added

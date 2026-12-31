@@ -19,33 +19,41 @@ use crate::git;
 use clap::Args;
 
 #[derive(Args, Debug)]
-pub struct LogArgs {}
+pub struct LogArgs {
+    /// Additional arguments forwarded to `git log`
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
+}
 
 impl Execute for LogArgs {
     fn execute(self) -> Result<(), AppError> {
-        let current_branch = git::current_branch()?;
+        let ctx = git::RepoContext::discover()?;
+        let current_branch = ctx.current_branch()?;
         let key = format!("gitflow.branch.{}.base", current_branch);
 
-        let base_branch = match git::run_git(&["config", "--get", &key], false) {
-            Ok(val) if !val.is_empty() => val,
-            _ => {
-                // Fallback to develop if base config is missing
+        let base_branch = ctx
+            .config_get(&key)
+            .filter(|val| !val.is_empty())
+            .or_else(|| {
+                ctx.config_get("gitflow.branch.main")
+                    .filter(|val| !val.is_empty())
+            })
+            .or_else(|| {
+                ctx.config_get("gitflow.branch.master")
+                    .filter(|val| !val.is_empty())
+            })
+            .unwrap_or_else(|| "master".to_string());
 
-                git::run_git(&["config", "--get", "gitflow.branch.develop"], false)
-                    .unwrap_or_else(|_| "develop".to_string())
-            }
-        };
+        let range = format!("{}..HEAD", base_branch);
+        let mut cmd_args: Vec<&str> = vec!["log"];
+        if self.args.is_empty() {
+            cmd_args.extend(["--no-merges", "--stat", "--reverse"]);
+        } else {
+            cmd_args.extend(self.args.iter().map(String::as_str));
+        }
+        cmd_args.push(&range);
 
-        git::run_git_interactive(
-            &[
-                "log",
-                "--no-merges",
-                "--stat",
-                "--reverse",
-                &format!("{}..HEAD", base_branch),
-            ],
-            false,
-        )?;
+        git::run_git_interactive(&cmd_args, false)?;
 
         Ok(())
     }

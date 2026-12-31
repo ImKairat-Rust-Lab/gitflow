@@ -14,6 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::cli::Execute;
+use crate::commands::common::resolve_config_option;
 use crate::error::AppError;
 use crate::git;
 use clap::Subcommand;
@@ -21,26 +22,51 @@ use clap::Subcommand;
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
     /// Show the git-flow configurations
-    List,
+    List {
+        /// Read from local repository config
+        #[arg(long, conflicts_with_all = ["global", "system", "file"])]
+        local: bool,
+        /// Read from global user config
+        #[arg(long, conflicts_with_all = ["local", "system", "file"])]
+        global: bool,
+        /// Read from system config
+        #[arg(long, conflicts_with_all = ["local", "global", "file"])]
+        system: bool,
+        /// Read from the given config file
+        #[arg(long, conflicts_with_all = ["local", "global", "system"])]
+        file: Option<String>,
+    },
     /// Set the git-flow configuration option to the given value
     Set {
         /// Write to local repository config
-        #[arg(long, conflicts_with = "global")]
+        #[arg(long, conflicts_with_all = ["global", "system", "file"])]
         local: bool,
         /// Write to global user config
-        #[arg(long, conflicts_with = "local")]
+        #[arg(long, conflicts_with_all = ["local", "system", "file"])]
         global: bool,
+        /// Write to system config
+        #[arg(long, conflicts_with_all = ["local", "global", "file"])]
+        system: bool,
+        /// Write to the given config file
+        #[arg(long, conflicts_with_all = ["local", "global", "system"])]
+        file: Option<String>,
         option: String,
         value: String,
     },
     /// Remove a git-flow configuration option
     Unset {
         /// Remove from local repository config
-        #[arg(long, conflicts_with = "global")]
+        #[arg(long, conflicts_with_all = ["global", "system", "file"])]
         local: bool,
         /// Remove from global user config
-        #[arg(long, conflicts_with = "local")]
+        #[arg(long, conflicts_with_all = ["local", "system", "file"])]
         global: bool,
+        /// Remove from system config
+        #[arg(long, conflicts_with_all = ["local", "global", "file"])]
+        system: bool,
+        /// Remove from the given config file
+        #[arg(long, conflicts_with_all = ["local", "global", "system"])]
+        file: Option<String>,
         option: String,
     },
     /// Set the given base for the given branch
@@ -54,34 +80,57 @@ pub enum ConfigAction {
     },
 }
 
+fn push_scope_args<'a>(
+    args: &mut Vec<&'a str>,
+    local: bool,
+    global: bool,
+    system: bool,
+    file: &'a Option<String>,
+) {
+    if local {
+        args.push("--local");
+    } else if global {
+        args.push("--global");
+    } else if system {
+        args.push("--system");
+    } else if let Some(path) = file {
+        args.push("--file");
+        args.push(path);
+    }
+}
+
 impl Execute for ConfigAction {
     fn execute(self) -> Result<(), AppError> {
         match self {
-            Self::List => match git::run_git(&["config", "--get-regexp", "^gitflow"], false) {
-                Ok(output) => {
-                    println!("{}", output);
+            Self::List {
+                local,
+                global,
+                system,
+                file,
+            } => {
+                let mut args = vec!["config"];
+                push_scope_args(&mut args, local, global, system, &file);
+                args.extend(["--get-regexp", "^gitflow"]);
+                match git::run_git(&args, false) {
+                    Ok(output) => {
+                        println!("{}", output);
+                    }
+                    Err(_) => {
+                        println!("No gitflow configuration found.");
+                    }
                 }
-                Err(_) => {
-                    println!("No gitflow configuration found.");
-                }
-            },
+            }
             Self::Set {
                 local,
                 global,
+                system,
+                file,
                 option,
                 value,
             } => {
-                let key = if option.starts_with("gitflow.") {
-                    option
-                } else {
-                    format!("gitflow.{}", option)
-                };
+                let key = resolve_config_option(&option);
                 let mut args = vec!["config"];
-                if local {
-                    args.push("--local");
-                } else if global {
-                    args.push("--global");
-                }
+                push_scope_args(&mut args, local, global, system, &file);
                 args.push(&key);
                 args.push(&value);
                 git::run_git_silent(&args, false)?;
@@ -89,19 +138,13 @@ impl Execute for ConfigAction {
             Self::Unset {
                 local,
                 global,
+                system,
+                file,
                 option,
             } => {
-                let key = if option.starts_with("gitflow.") {
-                    option
-                } else {
-                    format!("gitflow.{}", option)
-                };
+                let key = resolve_config_option(&option);
                 let mut args = vec!["config"];
-                if local {
-                    args.push("--local");
-                } else if global {
-                    args.push("--global");
-                }
+                push_scope_args(&mut args, local, global, system, &file);
                 args.push("--unset");
                 args.push(&key);
                 git::run_git_silent(&args, false)?;

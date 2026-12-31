@@ -14,7 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::error::AppError;
-use crate::git;
+use crate::git::RepoContext;
 
 /// Holds all gitflow branch and prefix settings read from `git config`.
 #[derive(Debug, Clone)]
@@ -30,13 +30,12 @@ pub struct GitFlowConfig {
 }
 
 impl GitFlowConfig {
-    /// Load the gitflow configuration from the local git config.
+    /// Load the gitflow configuration using an already-opened repository context snapshot.
     /// Returns an error if the repository hasn't been initialized with `gitflow init`.
-    pub fn load() -> Result<Self, AppError> {
-        let get_opt = |key: &str| git::git_config_get(key);
-
-        let main_branch = get_opt("gitflow.branch.main")
-            .or_else(|| get_opt("gitflow.branch.master"))
+    pub fn from_context(ctx: &RepoContext) -> Result<Self, AppError> {
+        let main_branch = ctx
+            .config_get("gitflow.branch.main")
+            .or_else(|| ctx.config_get("gitflow.branch.master"))
             .ok_or_else(|| {
                 AppError::Config(
                     "Could not find gitflow.branch.main or .master. Run `gitflow init` first."
@@ -44,18 +43,39 @@ impl GitFlowConfig {
                 )
             })?;
 
-        let develop_branch = get_opt("gitflow.branch.develop")
+        let develop_branch = ctx
+            .config_get("gitflow.branch.develop")
             .ok_or_else(|| AppError::Config("Key 'gitflow.branch.develop' not found.".into()))?;
 
         Ok(Self {
             main_branch,
             develop_branch,
-            feature_prefix: get_opt("gitflow.prefix.feature").unwrap_or_else(|| "feature/".into()),
-            release_prefix: get_opt("gitflow.prefix.release").unwrap_or_else(|| "release/".into()),
-            hotfix_prefix: get_opt("gitflow.prefix.hotfix").unwrap_or_else(|| "hotfix/".into()),
-            bugfix_prefix: get_opt("gitflow.prefix.bugfix").unwrap_or_else(|| "bugfix/".into()),
-            support_prefix: get_opt("gitflow.prefix.support").unwrap_or_else(|| "support/".into()),
-            version_tag_prefix: get_opt("gitflow.prefix.versiontag").unwrap_or_default(),
+            feature_prefix: ctx
+                .config_get("gitflow.prefix.feature")
+                .unwrap_or_else(|| "feature/".into()),
+            release_prefix: ctx
+                .config_get("gitflow.prefix.release")
+                .unwrap_or_else(|| "release/".into()),
+            hotfix_prefix: ctx
+                .config_get("gitflow.prefix.hotfix")
+                .unwrap_or_else(|| "hotfix/".into()),
+            bugfix_prefix: ctx
+                .config_get("gitflow.prefix.bugfix")
+                .unwrap_or_else(|| "bugfix/".into()),
+            support_prefix: ctx
+                .config_get("gitflow.prefix.support")
+                .unwrap_or_else(|| "support/".into()),
+            version_tag_prefix: ctx
+                .config_get("gitflow.prefix.versiontag")
+                .unwrap_or_default(),
         })
+    }
+
+    /// Load the gitflow configuration from the local git config.
+    /// Returns an error if the repository hasn't been initialized with `gitflow init`.
+    #[allow(dead_code)]
+    pub fn load() -> Result<Self, AppError> {
+        let ctx = RepoContext::discover()?;
+        Self::from_context(&ctx)
     }
 }

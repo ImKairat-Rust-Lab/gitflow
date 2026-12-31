@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static DRY_RUN: AtomicBool = AtomicBool::new(false);
+static SHOW_COMMANDS: AtomicBool = AtomicBool::new(false);
 
 pub fn set_dry_run(enabled: bool) {
     DRY_RUN.store(enabled, Ordering::Relaxed);
@@ -27,10 +28,22 @@ pub fn is_dry_run() -> bool {
     DRY_RUN.load(Ordering::Relaxed)
 }
 
+pub fn set_show_commands(enabled: bool) {
+    SHOW_COMMANDS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_show_commands() -> bool {
+    SHOW_COMMANDS.load(Ordering::Relaxed)
+}
+
 pub fn run_git(args: &[&str], dry_run: bool) -> Result<String, AppError> {
     if dry_run || is_dry_run() {
         tracing::info!("[dry-run] git {}", args.join(" "));
         return Ok(String::new());
+    }
+
+    if is_show_commands() {
+        eprintln!("git {}", args.join(" "));
     }
 
     tracing::debug!("git {}", args.join(" "));
@@ -64,6 +77,10 @@ pub fn run_git_interactive(args: &[&str], dry_run: bool) -> Result<(), AppError>
     if dry_run || is_dry_run() {
         tracing::info!("[dry-run] git {}", args.join(" "));
         return Ok(());
+    }
+
+    if is_show_commands() {
+        eprintln!("git {}", args.join(" "));
     }
 
     tracing::debug!("git (interactive) {}", args.join(" "));

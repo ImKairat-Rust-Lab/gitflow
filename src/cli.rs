@@ -14,8 +14,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::commands::{
-    BugfixAction, ConfigAction, FeatureAction, FinishArgs, HotfixAction, InitArgs, LogArgs,
-    ReleaseAction, SupportAction, VersionArgs,
+    BugfixAction, ConfigAction, DeleteArgs, FeatureAction, FinishArgs, HotfixAction, InitArgs,
+    LogArgs, PublishArgs, RebaseArgs, ReleaseAction, SupportAction, VersionArgs,
 };
 use crate::error::AppError;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -33,6 +33,10 @@ pub struct Cli {
     /// Show what commands would be executed without making any changes
     #[arg(long, global = true)]
     pub dry_run: bool,
+
+    /// Print each git command as it is executed
+    #[arg(long, global = true)]
+    pub showcommands: bool,
 
     #[command(subcommand)]
     pub command: GitFlowCommands,
@@ -79,6 +83,15 @@ pub enum GitFlowCommands {
     /// Automatically finish the current branch (feature, release, hotfix, or bugfix)
     Finish(FinishArgs),
 
+    /// Automatically publish the current branch (feature, release, hotfix, or bugfix)
+    Publish(PublishArgs),
+
+    /// Automatically delete the current branch (feature, release, hotfix, or bugfix)
+    Delete(DeleteArgs),
+
+    /// Automatically rebase the current branch (feature, release, hotfix, or bugfix)
+    Rebase(RebaseArgs),
+
     /// Shows version information
     Version(VersionArgs),
 
@@ -112,6 +125,9 @@ impl Execute for GitFlowCommands {
             Self::Support { action } => action.execute(),
             Self::Bugfix { action } => action.execute(),
             Self::Finish(args) => args.execute(),
+            Self::Publish(args) => args.execute(),
+            Self::Delete(args) => args.execute(),
+            Self::Rebase(args) => args.execute(),
             Self::Install => crate::commands::run_install(),
             Self::Version(args) => args.execute(),
             Self::Log(args) => args.execute(),
@@ -122,5 +138,15 @@ impl Execute for GitFlowCommands {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_command_debug_assert() {
+        Cli::command().debug_assert();
     }
 }

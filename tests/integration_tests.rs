@@ -175,7 +175,7 @@ fn test_release_workflow() {
         .success();
 
     assert_eq!(get_current_branch(dir.path()), "develop");
-    assert!(tag_exists(dir.path(), "v1.1.0"));
+    assert!(tag_exists(dir.path(), "1.1.0"));
     assert!(!branch_exists(dir.path(), "release/1.1.0"));
 }
 
@@ -216,7 +216,7 @@ fn test_hotfix_workflow() {
         .success();
 
     assert_eq!(get_current_branch(dir.path()), "develop");
-    assert!(tag_exists(dir.path(), "v1.1.1"));
+    assert!(tag_exists(dir.path(), "1.1.1"));
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn test_auto_finish_with_flags() {
         .success();
 
     assert_eq!(get_current_branch(dir.path()), "develop");
-    assert!(!tag_exists(dir.path(), "v2.0.0"));
+    assert!(!tag_exists(dir.path(), "2.0.0"));
     assert!(!branch_exists(dir.path(), "release/2.0.0"));
 }
 
@@ -679,7 +679,7 @@ fn test_release_finish_options() {
         .args([
             "release",
             "finish",
-            "--nobackmerge",
+            "--nodevelopmerge",
             "-T",
             "custom-3.0.0",
             "-f",
@@ -689,10 +689,109 @@ fn test_release_finish_options() {
         .assert()
         .success();
 
-    // With --nobackmerge, HEAD remains on main and develop does not have rel.txt
+    // With --nodevelopmerge, HEAD remains on main and develop does not have rel.txt
     assert_eq!(get_current_branch(dir.path()), "main");
     assert!(tag_exists(dir.path(), "custom-3.0.0"));
     assert!(!branch_exists(dir.path(), "release/3.0.0"));
+    assert!(dir.path().join("rel.txt").exists());
+    let dev_has_rel = StdCommand::new("git")
+        .args(["cat-file", "-e", "develop:rel.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(!dev_has_rel.success());
+}
+
+#[test]
+fn test_release_backmerge_avh_semantics() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Default versiontag prefix should be empty string (gitflow-avh default)
+    let vtag = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.prefix.versiontag"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&vtag.stdout).trim(), "");
+
+    // Default release finish merges the tag (and thus main's merge commit) into develop
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "1.0.0"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "r1.txt", "1.0.0", "release 1.0.0");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "finish", "1.0.0"])
+        .assert()
+        .success();
+
+    assert!(tag_exists(dir.path(), "1.0.0"));
+    let tag_is_ancestor_of_dev = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "1.0.0", "develop"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(tag_is_ancestor_of_dev.success());
+
+    // --nobackmerge (-b) merges the release branch directly into develop instead of the tag/main
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "1.1.0"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "r2.txt", "1.1.0", "release 1.1.0");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "finish", "--nobackmerge", "1.1.0"])
+        .assert()
+        .success();
+
+    assert_eq!(get_current_branch(dir.path()), "develop");
+    assert!(dir.path().join("r2.txt").exists());
+    let tag_is_ancestor_of_dev = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "1.1.0", "develop"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(!tag_is_ancestor_of_dev.success());
+}
+
+#[test]
+fn test_log_fallback_to_main() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Commit on develop (no gitflow.branch.develop.base set): log should compare against main
+    commit_file(dir.path(), "dev_only.txt", "data", "develop only commit");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["log"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("develop only commit"));
 }
 
 #[test]
@@ -934,4 +1033,819 @@ fn test_dirty_working_tree_and_uninitialized_errors() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Working tree is not clean"));
+}
+
+#[test]
+fn test_showcommands_flag_and_config() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--showcommands", "init", "-d"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "git config --local gitflow.branch.main main",
+        ));
+
+    // Also works when enabled via gitflow.showcommands config
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.showcommands", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "shown-feat"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "git checkout -b feature/shown-feat develop",
+        ));
+}
+
+#[test]
+fn test_strip_prefix_duplicate_in_branch_name() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Branch name containing the prefix substring twice must still work for diff
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "feature/nested"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "nested.txt", "ok", "nested commit");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "diff"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nested.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_hooks_precedence_env_non_exec_and_post_hook_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    let gitflow_hooks = dir.path().join("gf-hooks");
+    let core_hooks = dir.path().join("core-hooks");
+    fs::create_dir_all(&gitflow_hooks).unwrap();
+    fs::create_dir_all(&core_hooks).unwrap();
+
+    StdCommand::new("git")
+        .args(["config", "--local", "core.hooksPath", "core-hooks"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.path.hooks", "gf-hooks"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    // Non-executable pre-hook must be ignored
+    let non_exec = gitflow_hooks.join("pre-flow-feature-start");
+    fs::write(&non_exec, "#!/bin/sh\nexit 1\n").unwrap();
+
+    // Executable post-hook verifies env vars and exits non-zero (must be ignored)
+    let marker = dir.path().join("env_marker.txt");
+    let post_hook = gitflow_hooks.join("post-flow-feature-start");
+    fs::write(
+        &post_hook,
+        format!(
+            "#!/bin/sh\necho \"$1|$2|$3|$4|$MASTER_BRANCH|$DEVELOP_BRANCH|$ORIGIN\" > \"{}\"\nexit 42\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&post_hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&post_hook, perms).unwrap();
+
+    // In --dry-run, hooks must not execute
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--dry-run", "feature", "start", "dry-hook"])
+        .assert()
+        .success();
+    assert!(!marker.exists());
+
+    // Real execution succeeds despite non-exec pre-hook and failing post-hook
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "env-feat"])
+        .assert()
+        .success();
+
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        "env-feat|origin|feature/env-feat|develop|main|develop|origin"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_filter_hooks_transform_and_abort() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    let hooks_tmp = tempdir().expect("Failed to create hooks temp dir");
+    let hooks_dir = hooks_tmp.path().join("gf-hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    StdCommand::new("git")
+        .args([
+            "config",
+            "--local",
+            "gitflow.path.hooks",
+            hooks_dir.to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let start_filter = hooks_dir.join("filter-flow-release-start-version");
+    fs::write(
+        &start_filter,
+        "#!/bin/sh\nif [ \"$1\" = \"bad\" ]; then echo \"Version rejected\"; exit 127; fi\necho \"v$1\"\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&start_filter).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&start_filter, perms).unwrap();
+
+    let msg_filter = hooks_dir.join("filter-flow-release-finish-tag-message");
+    fs::write(&msg_filter, "#!/bin/sh\necho \"[$2] $1\"\n").unwrap();
+    let mut perms = fs::metadata(&msg_filter).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&msg_filter, perms).unwrap();
+
+    // Exit code 127 aborts with stdout message
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "bad"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Version rejected"));
+
+    // Transforming filter rewrites release version
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "4.0.0"])
+        .assert()
+        .success();
+    assert_eq!(get_current_branch(dir.path()), "release/v4.0.0");
+
+    // Finish transforms tag message via filter
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "finish", "-m", "ship it", "v4.0.0"])
+        .assert()
+        .success();
+
+    let tag_msg = StdCommand::new("git")
+        .args(["tag", "-l", "--format=%(contents)", "v4.0.0"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&tag_msg.stdout).trim(),
+        "[v4.0.0] ship it"
+    );
+}
+
+#[test]
+fn test_config_override_and_no_flag_precedence() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Default keep=true via git config
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.feature.finish.keep", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "keep-by-cfg"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "k1.txt", "1", "k1");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "keep-by-cfg"])
+        .assert()
+        .success();
+    assert!(branch_exists(dir.path(), "feature/keep-by-cfg"));
+
+    // CLI --no-keep overrides git config keep=true
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "drop-by-cli"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "k2.txt", "2", "k2");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "--no-keep", "drop-by-cli"])
+        .assert()
+        .success();
+    assert!(!branch_exists(dir.path(), "feature/drop-by-cli"));
+}
+
+#[test]
+fn test_feature_rename_co_squash_info_and_ff() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Rename + co alias
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "old-name"])
+        .assert()
+        .success();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "rename", "new-name"])
+        .assert()
+        .success();
+    assert!(branch_exists(dir.path(), "feature/new-name"));
+    assert!(!branch_exists(dir.path(), "feature/old-name"));
+
+    // Base config migrated
+    let base_out = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.branch.feature/new-name.base"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&base_out.stdout).trim(), "develop");
+
+    StdCommand::new("git")
+        .args(["checkout", "develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "co", "new-name"])
+        .assert()
+        .success();
+    assert_eq!(get_current_branch(dir.path()), "feature/new-name");
+
+    // Squash with --squash-info records commit subjects
+    commit_file(dir.path(), "s1.txt", "a", "alpha change");
+    commit_file(dir.path(), "s2.txt", "b", "beta change");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "--squash", "--squash-info"])
+        .assert()
+        .success();
+
+    let log_msg = StdCommand::new("git")
+        .args(["log", "-1", "--format=%B"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let msg_text = String::from_utf8_lossy(&log_msg.stdout);
+    assert!(msg_text.contains("alpha change"));
+    assert!(msg_text.contains("beta change"));
+}
+
+#[test]
+fn test_release_branch_and_guards() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Reject releasing main directly
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "branch", "1.0.0", "main"])
+        .assert()
+        .failure();
+
+    // Release arbitrary branch into main with tag
+    StdCommand::new("git")
+        .args(["checkout", "-b", "custom-rel"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(dir.path(), "direct.txt", "ok", "direct release commit");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "branch", "1.0.0", "custom-rel"])
+        .assert()
+        .success();
+
+    assert_eq!(get_current_branch(dir.path()), "main");
+    assert!(tag_exists(dir.path(), "1.0.0"));
+    assert!(dir.path().join("direct.txt").exists());
+}
+
+#[test]
+fn test_shorthand_publish_rebase_delete_and_log_args() {
+    let bare_dir = tempdir().expect("Failed to create bare temp dir");
+    StdCommand::new("git")
+        .args(["init", "--bare"])
+        .current_dir(bare_dir.path())
+        .output()
+        .unwrap();
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+    StdCommand::new("git")
+        .args(["remote", "add", "origin", bare_dir.path().to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d", "-p", "feat/", "-t", "rel-"])
+        .assert()
+        .success();
+
+    // Verify init flags took effect
+    let p_out = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.prefix.feature"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&p_out.stdout).trim(), "feat/");
+    let t_out = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.prefix.versiontag"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&t_out.stdout).trim(), "rel-");
+
+    // config alias mapping
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["config", "set", "--local", "allowmultihotfix", "true"])
+        .assert()
+        .success();
+    let mh_out = StdCommand::new("git")
+        .args(["config", "--get", "gitflow.multi-hotfix"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&mh_out.stdout).trim(), "true");
+
+    // Shorthand publish, log passthrough args, rebase, delete
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "short-feat"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "sh.txt", "1", "shorthand commit");
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["publish"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["log", "--oneline", "-n", "1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("shorthand commit"));
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["rebase"])
+        .assert()
+        .success();
+
+    // Delete current branch with -f switches to develop and deletes it cleanly
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["delete", "-f"])
+        .assert()
+        .success();
+    assert_eq!(get_current_branch(dir.path()), "develop");
+    assert!(!branch_exists(dir.path(), "feat/short-feat"));
+}
+
+#[test]
+fn test_feature_conflict_resume_merge_base() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "conflict-feat"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "shared.txt", "feature line\n", "feature edit");
+    commit_file(dir.path(), "extra.txt", "extra", "second feature commit");
+
+    StdCommand::new("git")
+        .args(["checkout", "develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(dir.path(), "shared.txt", "develop line\n", "develop edit");
+
+    // First finish hits conflict and writes .git/.gitflow/MERGE_BASE
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "conflict-feat"])
+        .assert()
+        .failure();
+    let merge_base_path = dir.path().join(".git/.gitflow/MERGE_BASE");
+    assert!(merge_base_path.exists());
+
+    // Resolve conflict and commit
+    fs::write(dir.path().join("shared.txt"), "resolved line\n").unwrap();
+    StdCommand::new("git")
+        .args(["add", "shared.txt"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    StdCommand::new("git")
+        .args(["commit", "--no-edit"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    // Re-running finish resumes cleanly, deletes branch, and clears MERGE_BASE
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "finish", "conflict-feat"])
+        .assert()
+        .success();
+    assert!(!merge_base_path.exists());
+    assert!(!branch_exists(dir.path(), "feature/conflict-feat"));
+    assert_eq!(get_current_branch(dir.path()), "develop");
+}
+
+#[test]
+fn test_phase4_guards_and_prefix_resolution() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // Unique prefix resolution for checkout
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "unique-prefix-branch"])
+        .assert()
+        .success();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "other-branch"])
+        .assert()
+        .success();
+    // Cross-branch pull guard
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "pull", "unique-prefix-branch"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Cannot pull feature"));
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "co", "uniq"])
+        .assert()
+        .success();
+    assert_eq!(
+        get_current_branch(dir.path()),
+        "feature/unique-prefix-branch"
+    );
+
+    // Release single-branch guard & allowdirty
+    fs::write(dir.path().join("dirty.txt"), "tmp").unwrap();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "1.0.0"])
+        .assert()
+        .failure();
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.allowdirty", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "1.0.0"])
+        .assert()
+        .success();
+    // Second active release rejected
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "2.0.0"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("existing release branch"));
+    fs::remove_file(dir.path().join("dirty.txt")).unwrap();
+
+    // Hotfix single-branch guard vs multi-hotfix
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "start", "1.0.1"])
+        .assert()
+        .success();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "start", "1.0.2"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("multi-hotfix"));
+    StdCommand::new("git")
+        .args(["config", "--local", "gitflow.multi-hotfix", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "start", "1.0.2"])
+        .assert()
+        .success();
+
+    // Support start rejects base that is not an ancestor of main
+    StdCommand::new("git")
+        .args(["checkout", "develop"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(
+        dir.path(),
+        "unreleased.txt",
+        "x",
+        "unreleased develop commit",
+    );
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["support", "start", "old", "develop"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not an ancestor"));
+}
+
+#[test]
+fn test_avh_verbose_list_optional_publish_and_custom_base_finish() {
+    let bare_dir = tempdir().expect("Failed to create bare temp dir");
+    StdCommand::new("git")
+        .args(["init", "--bare"])
+        .current_dir(bare_dir.path())
+        .output()
+        .unwrap();
+
+    let dir = tempdir().expect("Failed to create temp dir");
+    setup_repo(dir.path());
+    StdCommand::new("git")
+        .args(["remote", "add", "origin", bare_dir.path().to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["init", "-d"])
+        .assert()
+        .success();
+
+    // feature list -v reports status relative to base
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "start", "empty-feat"])
+        .assert()
+        .success();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "list", "-v"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("empty-feat (no commits yet)"));
+
+    // feature publish without branch name publishes current branch
+    commit_file(dir.path(), "pub.txt", "1", "publish current feature");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "publish"])
+        .assert()
+        .success();
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["feature", "list", "-v"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "empty-feat (based on latest develop)",
+        ));
+
+    // release finish with custom base merges only into custom base and tags it
+    StdCommand::new("git")
+        .args(["checkout", "-b", "custom-rel-base", "main"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(dir.path(), "base_r.txt", "1", "custom base commit");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "start", "9.0.0", "custom-rel-base"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "rel9.txt", "9", "release 9 commit");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["release", "finish", "-m", "v9.0.0", "9.0.0"])
+        .assert()
+        .success();
+
+    let rel_in_base = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "9.0.0", "custom-rel-base"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(rel_in_base.success());
+    let rel_in_main = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "9.0.0", "main"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(!rel_in_main.success());
+
+    // hotfix finish with custom base merges only into custom base and tags it
+    StdCommand::new("git")
+        .args(["checkout", "-b", "custom-hf-base", "main"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    commit_file(dir.path(), "base_h.txt", "1", "custom hf base commit");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "start", "9.0.1", "custom-hf-base"])
+        .assert()
+        .success();
+    commit_file(dir.path(), "hf9.txt", "9", "hotfix 9 commit");
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["hotfix", "finish", "-m", "v9.0.1", "9.0.1"])
+        .assert()
+        .success();
+
+    let hf_in_base = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "9.0.1", "custom-hf-base"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(hf_in_base.success());
+    let hf_in_dev = StdCommand::new("git")
+        .args(["merge-base", "--is-ancestor", "9.0.1", "develop"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(!hf_in_dev.success());
+}
+
+#[test]
+fn test_init_useconfigonly_check() {
+    let dir = tempdir().expect("Failed to create temp dir");
+    StdCommand::new("git")
+        .args(["init"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    StdCommand::new("git")
+        .args(["config", "--local", "user.useconfigonly", "true"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    Command::cargo_bin("gitflow")
+        .unwrap()
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .args(["init", "-d"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("user.useConfigOnly"));
 }

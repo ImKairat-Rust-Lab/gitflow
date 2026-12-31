@@ -30,6 +30,10 @@ fn main() -> anyhow::Result<()> {
         git::set_dry_run(true);
     }
 
+    if args.showcommands || git::git_config_bool("gitflow.showcommands").unwrap_or(false) {
+        git::set_show_commands(true);
+    }
+
     args.command.execute()?;
 
     Ok(())

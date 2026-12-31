@@ -14,21 +14,66 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::cli::Execute;
+use crate::commands::common::resolve_bool_pair;
 use crate::error::AppError;
 use crate::git;
-use clap::Args;
+use clap::{ArgAction, Args};
 use dialoguer::Input;
 use tracing::info;
 
 #[derive(Args, Debug)]
 pub struct InitArgs {
     /// Use default branch naming conventions
-    #[arg(short = 'd', long)]
+    #[arg(short = 'd', long = "default", alias = "defaults", action = ArgAction::SetTrue, overrides_with = "no_defaults")]
     pub default: bool,
+
+    /// Do not use default branch naming conventions
+    #[arg(long = "no-defaults", action = ArgAction::SetTrue, overrides_with = "default")]
+    pub no_defaults: bool,
 
     /// Force setting of gitflow branches, even if already configured
     #[arg(short = 'f', long)]
     pub force: bool,
+
+    /// Branch prefix for features
+    #[arg(short = 'p', long = "feature")]
+    pub feature_prefix: Option<String>,
+
+    /// Branch prefix for bugfixes
+    #[arg(short = 'b', long = "bugfix")]
+    pub bugfix_prefix: Option<String>,
+
+    /// Branch prefix for releases
+    #[arg(short = 'r', long = "release")]
+    pub release_prefix: Option<String>,
+
+    /// Branch prefix for hotfixes
+    #[arg(short = 'x', long = "hotfix")]
+    pub hotfix_prefix: Option<String>,
+
+    /// Branch prefix for support branches
+    #[arg(short = 's', long = "support")]
+    pub support_prefix: Option<String>,
+
+    /// Prefix for version tags
+    #[arg(short = 't', long = "tag")]
+    pub version_tag_prefix: Option<String>,
+
+    /// Write to local repository config
+    #[arg(long, conflicts_with_all = ["global", "system", "file"])]
+    pub local: bool,
+
+    /// Write to global user config
+    #[arg(long, conflicts_with_all = ["local", "system", "file"])]
+    pub global: bool,
+
+    /// Write to system config
+    #[arg(long, conflicts_with_all = ["local", "global", "file"])]
+    pub system: bool,
+
+    /// Write to the given config file
+    #[arg(long, conflicts_with_all = ["local", "global", "system"])]
+    pub file: Option<String>,
 }
 
 impl Execute for InitArgs {
@@ -44,6 +89,18 @@ impl Execute for InitArgs {
                 "Already initialized for gitflow. To force reinitialization use: gitflow init -f"
             );
             return Ok(());
+        }
+
+        // Respect git's user.useconfigonly setting (matches gitflow-avh)
+        if git::git_config_bool("user.useconfigonly").unwrap_or(false) {
+            let has_name = git::git_config_get("user.name").is_some_and(|v| !v.trim().is_empty());
+            let has_email = git::git_config_get("user.email").is_some_and(|v| !v.trim().is_empty());
+            if !has_name || !has_email {
+                return Err(AppError::Config(
+                    "user.useConfigOnly is set, but user.name or user.email is missing."
+                        .to_string(),
+                ));
+            }
         }
 
         // Helper: reads from git config, falls back to default if key is missing.
@@ -72,6 +129,13 @@ impl Execute for InitArgs {
             }
         };
 
+        let use_defaults = resolve_bool_pair(
+            self.default,
+            self.no_defaults,
+            git::git_config_bool("gitflow.init.defaults"),
+            false,
+        );
+
         let (
             main_branch,
             develop_branch,
@@ -81,16 +145,24 @@ impl Execute for InitArgs {
             hotfix_prefix,
             support_prefix,
             version_tag,
-        ) = if self.default {
+            hooks_path,
+        ) = if use_defaults {
             (
                 get_or_default("gitflow.branch.main", "main"),
                 get_or_default("gitflow.branch.develop", "develop"),
-                get_or_default("gitflow.prefix.feature", "feature/"),
-                get_or_default("gitflow.prefix.bugfix", "bugfix/"),
-                get_or_default("gitflow.prefix.release", "release/"),
-                get_or_default("gitflow.prefix.hotfix", "hotfix/"),
-                get_or_default("gitflow.prefix.support", "support/"),
-                get_or_default("gitflow.prefix.versiontag", "v"),
+                self.feature_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.feature", "feature/")),
+                self.bugfix_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.bugfix", "bugfix/")),
+                self.release_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.release", "release/")),
+                self.hotfix_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.hotfix", "hotfix/")),
+                self.support_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.support", "support/")),
+                self.version_tag_prefix
+                    .unwrap_or_else(|| get_or_default("gitflow.prefix.versiontag", "")),
+                None,
             )
         } else {
             // 1. Sequential interactive prompts (matches original git-flow avh behavior)
@@ -104,38 +176,78 @@ impl Execute for InitArgs {
                 &get_or_default("gitflow.branch.develop", "develop"),
                 validator,
             )?;
-            let feature = prompt(
-                "Branch prefix for features?",
-                &get_or_default("gitflow.prefix.feature", "feature/"),
-                validator,
-            )?;
-            let bugfix = prompt(
-                "Branch prefix for bugfixes?",
-                &get_or_default("gitflow.prefix.bugfix", "bugfix/"),
-                validator,
-            )?;
-            let release = prompt(
-                "Branch prefix for releases?",
-                &get_or_default("gitflow.prefix.release", "release/"),
-                validator,
-            )?;
-            let hotfix = prompt(
-                "Branch prefix for hotfixes?",
-                &get_or_default("gitflow.prefix.hotfix", "hotfix/"),
-                validator,
-            )?;
-            let support = prompt(
-                "Branch prefix for support branches?",
-                &get_or_default("gitflow.prefix.support", "support/"),
-                validator,
-            )?;
-            let vtag = prompt(
-                "Version tag prefix?",
-                &get_or_default("gitflow.prefix.versiontag", "v"),
+            let feature = match self.feature_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Branch prefix for features?",
+                    &get_or_default("gitflow.prefix.feature", "feature/"),
+                    validator,
+                )?,
+            };
+            let bugfix = match self.bugfix_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Branch prefix for bugfixes?",
+                    &get_or_default("gitflow.prefix.bugfix", "bugfix/"),
+                    validator,
+                )?,
+            };
+            let release = match self.release_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Branch prefix for releases?",
+                    &get_or_default("gitflow.prefix.release", "release/"),
+                    validator,
+                )?,
+            };
+            let hotfix = match self.hotfix_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Branch prefix for hotfixes?",
+                    &get_or_default("gitflow.prefix.hotfix", "hotfix/"),
+                    validator,
+                )?,
+            };
+            let support = match self.support_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Branch prefix for support branches?",
+                    &get_or_default("gitflow.prefix.support", "support/"),
+                    validator,
+                )?,
+            };
+            let vtag = match self.version_tag_prefix {
+                Some(v) => v,
+                None => prompt(
+                    "Version tag prefix?",
+                    &get_or_default("gitflow.prefix.versiontag", ""),
+                    tag_validator,
+                )?,
+            };
+            let default_hooks = git::git_config_get("gitflow.path.hooks")
+                .filter(|s| !s.is_empty())
+                .or_else(|| git::git_config_get("core.hooksPath").filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    git::get_repo_root()
+                        .ok()
+                        .map(|r| r.join(".git").join("hooks").to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| ".git/hooks".to_string());
+            let hooks = prompt(
+                "Hooks and filters directory?",
+                &default_hooks,
                 tag_validator,
             )?;
             (
-                main, develop, feature, bugfix, release, hotfix, support, vtag,
+                main,
+                develop,
+                feature,
+                bugfix,
+                release,
+                hotfix,
+                support,
+                vtag,
+                Some(hooks),
             )
         };
 
@@ -181,19 +293,35 @@ impl Execute for InitArgs {
         }
 
         // 2. Persist all settings to .git/config using `git config --local`
-        let config_entries = [
-            ("gitflow.branch.main", &main_branch),
-            ("gitflow.branch.develop", &develop_branch),
-            ("gitflow.prefix.feature", &feature_prefix),
-            ("gitflow.prefix.bugfix", &bugfix_prefix),
-            ("gitflow.prefix.release", &release_prefix),
-            ("gitflow.prefix.hotfix", &hotfix_prefix),
-            ("gitflow.prefix.support", &support_prefix),
-            ("gitflow.prefix.versiontag", &version_tag),
+        let mut config_entries = vec![
+            ("gitflow.branch.main", main_branch.as_str()),
+            ("gitflow.branch.develop", develop_branch.as_str()),
+            ("gitflow.prefix.feature", feature_prefix.as_str()),
+            ("gitflow.prefix.bugfix", bugfix_prefix.as_str()),
+            ("gitflow.prefix.release", release_prefix.as_str()),
+            ("gitflow.prefix.hotfix", hotfix_prefix.as_str()),
+            ("gitflow.prefix.support", support_prefix.as_str()),
+            ("gitflow.prefix.versiontag", version_tag.as_str()),
         ];
+        if let Some(ref hooks) = hooks_path {
+            config_entries.push(("gitflow.path.hooks", hooks.as_str()));
+        }
 
         for (key, value) in config_entries {
-            git::run_git_silent(&["config", "--local", key, value], false)?;
+            let mut args = vec!["config"];
+            if self.global {
+                args.push("--global");
+            } else if self.system {
+                args.push("--system");
+            } else if let Some(ref file) = self.file {
+                args.push("--file");
+                args.push(file);
+            } else {
+                args.push("--local");
+            }
+            args.push(key);
+            args.push(value);
+            git::run_git_silent(&args, false)?;
         }
 
         // 3. Create the develop branch if it doesn't exist yet
